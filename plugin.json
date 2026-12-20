@@ -1,0 +1,30 @@
+{
+  "pluginmetadataversion": 2,
+  "name": "Coercion Gadget Finder",
+  "type": [
+    "helper"
+  ],
+  "api": [
+    "python3"
+  ],
+  "description": "Per-opnum RPC forced-authentication coercion-gadget verdict",
+  "longdescription": "Reads the structured RPC analysis the research workflow exports from Binary Ninja (per opnum: the parameters with NDR descriptors, the forward-reach to each sink, and the impersonation state at the sink) and emits a per-opnum forced-authentication / confused-deputy verdict. It composes three facts the caller supplies; it parses no bytes and sends no RPC.\n\n## Features\n\n- Classifies every parameter as path-bearing, a system handle, or neither, from its name (Path/File/Share/UNC/Location/Store) and its NDR descriptor.\n- Maps the supplied forward-reach to filesystem, UNC, certificate-store, LoadLibrary and registry sink families, and decides which can be driven by an attacker-chosen remote/UNC path.\n- Reads the impersonation state at each reached sink (reverted to self vs impersonating the client) and folds it into the verdict.\n- Emits one coercion-gadget row per opnum (verdict, score, path parameters, reachable sinks, 'strips remote path?' flag) across every opnum present, not a fixed list of known functions.\n- Detection only: it identifies vulnerable surfaces and emits no exploit or coercion request.\n\n## Usage\n\nUse the commands in `Plugins > Coercion Gadget Finder`: Analyze RPC Interface for Coercion Gadgets... (load an exported interface JSON and show the report), Analyze Coercion Gadgets from View Metadata, and Export Coercion Gadget Report... (write the full report as JSON). Settings are under `Settings > Coercion Gadget Finder`.",
+  "license": {
+    "name": "MIT",
+    "text": "MIT License\n\nCopyright (c) 2026 Kazuma Matsumoto\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+  },
+  "platforms": [
+    "Darwin",
+    "Linux",
+    "Windows"
+  ],
+  "installinstructions": {
+    "Darwin": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Linux": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Windows": "Install via the Extension Manager (Plugins > Manage Extensions)."
+  },
+  "dependencies": {},
+  "version": "1.0.0",
+  "author": "Kazuma Matsumoto",
+  "minimumbinaryninjaversion": 10601
+}

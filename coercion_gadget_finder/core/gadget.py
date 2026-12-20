@@ -1,0 +1,231 @@
+"""Compose parameters, forward-reach and impersonation state into a coercion-gadget verdict.
+
+This is the higher-order analysis the plugin adds over the generic dataflow
+primitives the research workflow already has: for every opnum it correlates the
+path-bearing parameters (:mod:`.params`), the sinks they reach
+(:mod:`.reach`) and the impersonation state at each sink (:mod:`.state`), and
+emits one named coercion-gadget row (:class:`.model.OpnumRow`). The composition,
+and the forced-authentication / confused-deputy verdict it produces, is the
+research artifact; the three inputs are facts the caller supplies.
+
+The analysis is detection only: it names vulnerable surfaces and emits no
+exploit, payload or coercion request.
+"""
+
+from __future__ import annotations
+
+from types import MappingProxyType
+from typing import Any, List, Mapping, Sequence, Tuple
+
+from .coerce import bounded_text, opt_int
+from .errors import LimitError, ParseError
+from .model import (
+    DEFAULT_LIMITS,
+    Impersonation,
+    Limits,
+    OpnumRow,
+    ParamInfo,
+    ReachInfo,
+    Report,
+    Verdict,
+)
+from .params import classify_param
+from .reach import classify_sink, is_unc_capable
+from .state import effective_impersonation, parse_impersonation, rank
+
+__all__ = ["analyze_interface"]
+
+_SCORE = MappingProxyType({
+    Verdict.COERCION_GADGET: 90,
+    Verdict.LIKELY_GADGET: 60,
+    Verdict.CALLER_CONTEXT: 30,
+    Verdict.PATH_STRIPPED: 10,
+    Verdict.UNRESOLVED: 5,
+    Verdict.NO_GADGET: 0,
+})
+
+
+def _require_mapping(value: Any, where: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ParseError(f"{where} must be an object", where=where)
+    return value
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "y", "on")
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return False
+
+
+def _sequence(value: Any, where: str) -> Sequence[Any]:
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes)) or isinstance(value, Mapping):
+        raise ParseError(f"{where} must be a list", where=where)
+    if not isinstance(value, Sequence):
+        raise ParseError(f"{where} must be a list", where=where)
+    return value
+
+
+def _classify_params(raw_params: Sequence[Any], limits: Limits, where: str) -> Tuple[ParamInfo, ...]:
+    if len(raw_params) > limits.max_params:
+        raise LimitError(f"more than {limits.max_params} parameters", where=where)
+    params: List[ParamInfo] = []
+    for index, entry in enumerate(raw_params):
+        item = _require_mapping(entry, f"{where} param {index}")
+        params.append(classify_param(item.get("name"), item.get("ndr_kind"), limits.max_name_len))
+    return tuple(params)
+
+
+def _reach_edges(raw_reach: Sequence[Any], params_by_name: Mapping[str, ParamInfo], limits: Limits,
+                 where: str) -> Tuple[ReachInfo, ...]:
+    if len(raw_reach) > limits.max_reaches:
+        raise LimitError(f"more than {limits.max_reaches} forward-reach edges", where=where)
+    edges: List[ReachInfo] = []
+    for index, entry in enumerate(raw_reach):
+        item = _require_mapping(entry, f"{where} forward_reach {index}")
+        param_name = bounded_text(item.get("param"), limits.max_name_len, f"{where} forward_reach {index}")
+        sink = bounded_text(item.get("sink"), limits.max_name_len, f"{where} forward_reach {index}")
+        kind = classify_sink(sink, item.get("sink_kind"))
+        strips = _as_bool(item.get("strips_remote_path"))
+        reach_imp = parse_impersonation(item.get("impersonation")) if "impersonation" in item else None
+        path_bearing = param_name in params_by_name and params_by_name[param_name].path_bearing
+        edges.append(ReachInfo(
+            param=param_name,
+            sink=sink,
+            sink_kind=kind,
+            unc_capable=is_unc_capable(kind) and not strips,
+            strips_remote_path=strips,
+            impersonation=reach_imp if reach_imp is not None else Impersonation.UNKNOWN,
+            path_bearing=path_bearing,
+        ))
+    return tuple(edges)
+
+
+def _verdict_for(impersonation: Impersonation) -> Verdict:
+    if impersonation is Impersonation.SELF:
+        return Verdict.COERCION_GADGET
+    if impersonation is Impersonation.CLIENT:
+        return Verdict.CALLER_CONTEXT
+    return Verdict.LIKELY_GADGET
+
+
+def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
+                   opnum_default: Impersonation, treat_unknown_as_self: bool) -> OpnumRow:
+    where = f"opnum {index}"
+    opnum = opt_int(entry.get("opnum"), limits.max_name_len, where)
+    if opnum is None or opnum < 0:
+        opnum = index
+    name = bounded_text(entry.get("name"), limits.max_name_len, where)
+    params = _classify_params(_sequence(entry.get("params"), f"{where} params"), limits, where)
+    params_by_name = {param.name: param for param in params}
+    path_params = tuple(param.name for param in params if param.path_bearing)
+    handle_params = tuple(param.name for param in params if param.system_handle)
+
+    row_default = opnum_default
+    if "impersonation_at_sink" in entry:
+        row_default = parse_impersonation(entry.get("impersonation_at_sink"))
+
+    edges = _reach_edges(_sequence(entry.get("forward_reach"), f"{where} forward_reach"),
+                         params_by_name, limits, where)
+
+    coercion: List[ReachInfo] = []
+    stripped: List[ReachInfo] = []
+    other: List[ReachInfo] = []
+    for edge in edges:
+        capable_family = is_unc_capable(edge.sink_kind)
+        if edge.path_bearing and capable_family and not edge.strips_remote_path:
+            imp = effective_impersonation(edge.impersonation, row_default, treat_unknown_as_self)
+            coercion.append(ReachInfo(
+                param=edge.param, sink=edge.sink, sink_kind=edge.sink_kind, unc_capable=True,
+                strips_remote_path=False, impersonation=imp, path_bearing=True,
+            ))
+        elif edge.path_bearing and capable_family and edge.strips_remote_path:
+            stripped.append(edge)
+        else:
+            other.append(edge)
+
+    reasons: List[str] = []
+    if coercion:
+        best = max((edge.impersonation for edge in coercion), key=rank)
+        verdict = _verdict_for(best)
+        sinks = ", ".join(sorted({edge.sink or edge.sink_kind.value for edge in coercion}))
+        reasons.append(f"path parameter reaches UNC-capable sink(s): {sinks}")
+        if best is Impersonation.SELF:
+            reasons.append("sink runs reverted to self (machine/service identity): confused-deputy forced authentication")
+        elif best is Impersonation.CLIENT:
+            reasons.append("sink runs while impersonating the caller: coerces as the calling identity")
+        else:
+            reasons.append("impersonation state at the sink is unconfirmed")
+        row_imp = best
+    elif stripped:
+        verdict = Verdict.PATH_STRIPPED
+        reasons.append("path parameter reaches a UNC-capable sink, but the remote prefix is stripped before the sink")
+        row_imp = Impersonation.UNKNOWN
+    elif path_params and not edges:
+        verdict = Verdict.UNRESOLVED
+        reasons.append("path-bearing parameter(s) present, but no forward-reach was supplied to confirm a sink")
+        row_imp = Impersonation.UNKNOWN
+    else:
+        verdict = Verdict.NO_GADGET
+        if path_params:
+            reasons.append("path-bearing parameter(s) present, but none reaches a UNC-capable sink")
+        else:
+            reasons.append("no path-bearing parameter")
+        row_imp = Impersonation.UNKNOWN
+
+    return OpnumRow(
+        opnum=opnum,
+        name=name,
+        verdict=verdict,
+        score=_SCORE[verdict],
+        params=params,
+        path_params=path_params,
+        handle_params=handle_params,
+        coercion_edges=tuple(coercion),
+        stripped_edges=tuple(stripped),
+        other_reaches=tuple(other),
+        impersonation=row_imp,
+        strips_remote_path=bool(stripped) and not coercion,
+        reasons=tuple(reasons),
+    )
+
+
+def analyze_interface(interface: Any, *, limits: Limits = DEFAULT_LIMITS,
+                      treat_unknown_as_self: bool = False) -> Report:
+    """Analyze one RPC interface and return its coercion-gadget :class:`.model.Report`.
+
+    ``interface`` is the structured Binary Ninja analysis data: a mapping with an
+    optional ``name``/``uuid`` and an ``opnums`` list, each opnum carrying
+    ``params``, ``forward_reach`` and an optional ``impersonation_at_sink``.
+    Malformed input raises :class:`.errors.ParseError`; an input larger than
+    ``limits`` is truncated and the report records it (``truncated`` and a
+    warning naming "at least" how many opnums there were), never dropped silently.
+    """
+    data = _require_mapping(interface, "interface")
+    name = bounded_text(data.get("name") or data.get("interface"), limits.max_name_len, "interface")
+    uuid = bounded_text(data.get("uuid") or data.get("uuid_str"), limits.max_name_len, "interface")
+    opnum_default = parse_impersonation(data.get("impersonation_at_sink")) \
+        if "impersonation_at_sink" in data else Impersonation.UNKNOWN
+
+    raw_opnums = _sequence(data.get("opnums"), "opnums")
+    warnings: List[str] = []
+    truncated = False
+    total = len(raw_opnums)
+    processed = raw_opnums
+    if total > limits.max_opnums:
+        truncated = True
+        processed = raw_opnums[: limits.max_opnums]
+        warnings.append(f"input lists at least {total} opnums; only the first {limits.max_opnums} were analyzed")
+
+    rows: List[OpnumRow] = []
+    for index, entry in enumerate(processed):
+        item = _require_mapping(entry, f"opnums[{index}]")
+        rows.append(_analyze_opnum(item, index, limits, opnum_default, treat_unknown_as_self))
+
+    return Report(interface=name, uuid=uuid, rows=tuple(rows), warnings=tuple(warnings),
+                  truncated=truncated, opnums_seen=total)

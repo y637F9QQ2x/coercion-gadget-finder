@@ -1,0 +1,170 @@
+# Coercion Gadget Finder
+
+Coercion Gadget Finder turns structured RPC analysis into a per-opnum
+forced-authentication / confused-deputy verdict. For every opnum of a Windows
+local-IPC interface it correlates three facts the research workflow exports from
+Binary Ninja, and emits one named coercion-gadget row:
+
+1. the parameters that can carry an attacker-controlled path, classified from
+   their name (`*Path`, `*File`, `*Share`, `*UNC`, `*Location`, `*Store`) and
+   their NDR descriptor;
+2. the forward-reach from each such parameter to a filesystem, UNC,
+   certificate-store, `LoadLibrary` or registry sink; and
+3. the impersonation state in effect at the sink (reverted to self, or
+   impersonating the caller).
+
+When a path-bearing parameter reaches a UNC-capable sink while the server runs
+reverted to self, the server is a confused deputy that will authenticate to an
+attacker-chosen host: the PetitPotam / PrinterBug / DFSCoerce shape. The plugin
+reports that verdict across every opnum present in the interface, not a fixed
+list of known functions.
+
+The analysis is detection only. It identifies vulnerable surfaces and emits no
+exploit, payload or coercion request. It parses no bytes: it consumes the
+analysis data the caller supplies, so it runs offline on any platform.
+
+## Installation
+
+Install from the Binary Ninja Extension Manager (Plugins > Manage Extensions),
+or clone this repository into your user plugins folder:
+
+- Linux: `~/.binaryninja/plugins`
+- macOS: `~/Library/Application Support/Binary Ninja/plugins`
+- Windows: `%APPDATA%\Binary Ninja\plugins`
+
+The plugin has no runtime dependencies beyond Binary Ninja and the Python
+standard library.
+
+## Input format
+
+The plugin consumes one RPC interface as a JSON object (the structured export of
+the research workflow's Binary Ninja analysis):
+
+```json
+{
+  "name": "MS-EFSR",
+  "uuid": "c681d488-d850-11d0-8c52-00c04fd90f7e",
+  "opnums": [
+    {
+      "opnum": 0,
+      "name": "EfsRpcOpenFileRaw",
+      "params": [{"name": "FileName", "ndr_kind": "conformant_varying_string"}],
+      "forward_reach": [{"param": "FileName", "sink": "CreateFileW", "strips_remote_path": false}],
+      "impersonation_at_sink": "self"
+    }
+  ]
+}
+```
+
+`sink_kind`, `strips_remote_path` and a per-reach `impersonation` are optional:
+the sink family is inferred from the sink name when `sink_kind` is absent, the
+remote prefix is assumed to survive when `strips_remote_path` is absent, and a
+reach inherits the opnum's `impersonation_at_sink` (or the interface default)
+when it carries no `impersonation` of its own.
+
+## Usage
+
+Run the commands from the `Plugins > Coercion Gadget Finder` menu:
+
+- `Plugins > Coercion Gadget Finder > Analyze RPC Interface for Coercion Gadgets...`
+  loads an exported interface JSON file and shows the coercion-gadget report.
+- `Plugins > Coercion Gadget Finder > Analyze Coercion Gadgets from View Metadata`
+  analyzes interface data stored in this view's metadata (under
+  `coercion_gadget_finder.interface`), which the research workflow can write.
+- `Plugins > Coercion Gadget Finder > Export Coercion Gadget Report...`
+  loads an interface JSON file and writes the full report as JSON.
+
+Each report ranks gadgets first and gives, per opnum, the verdict, a score, the
+path-bearing parameters, the reachable sinks, and the impersonation state.
+
+### Verdicts
+
+| Verdict | Meaning |
+| --- | --- |
+| `coercion-gadget` | a path parameter reaches a UNC-capable sink reverted to self |
+| `likely-gadget` | the same, but the impersonation state is unconfirmed |
+| `caller-context` | the same, but the sink impersonates the caller |
+| `path-stripped` | a path reaches a UNC-capable sink, but the remote prefix is stripped |
+| `unresolved` | path parameter present, no forward-reach supplied to confirm a sink |
+| `no-gadget` | nothing reaches a UNC-capable sink |
+
+## Settings
+
+Settings live under `Settings > Coercion Gadget Finder`:
+
+| Key | Title |
+| --- | --- |
+| `coercion_gadget_finder.showReport` | Show report |
+| `coercion_gadget_finder.includeNonGadgets` | Include non-gadget opnums |
+| `coercion_gadget_finder.treatUnknownImpersonationAsSelf` | Treat unconfirmed impersonation as reverted to self |
+
+## Limitations
+
+- The quality of a row depends on the accuracy of the supplied analysis: the
+  opnum-to-handler mapping, the NDR descriptors, the forward-reach and the
+  impersonation state are all taken as given. The plugin composes those facts,
+  it does not recover them from the binary.
+- Impersonation state and the "strips remote path?" flag are the hard inputs to
+  get right; when they are absent the plugin reports `likely-gadget` or
+  `unresolved` rather than guessing.
+- The sink table covers the common filesystem, UNC, certificate-store,
+  `LoadLibrary` and registry APIs; an unrecognized sink is reported as `other`
+  and is not treated as UNC-capable unless the caller declares its `sink_kind`.
+
+## Prior art
+
+This plugin computes a static, per-opnum coercion-gadget verdict. The tools
+below address nearby problems; they are credited here and no code is taken from
+any of them.
+
+- Coercer (https://github.com/p0dalirius/Coercer, p0dalirius / Remi Gascou,
+  GPL-2.0) is a runtime tool that sends live MS-RPC to coerce a target and
+  confirms over the wire; it tests a fixed list of known functions and needs a
+  live target. This plugin is static and offline and covers every opnum present.
+- NtObjectManager / sandbox-attacksurface-analysis-tools
+  (https://github.com/googleprojectzero/sandbox-attacksurface-analysis-tools,
+  James Forshaw / Google Project Zero, Apache-2.0) parses RPC servers to
+  interfaces, opnums, parameters and types; the coercion audit on top of it is
+  done by hand. This plugin automates that audit as a named per-opnum row.
+- VulnFanatic (https://github.com/Martyx00/VulnFanatic, Martin Petran,
+  Apache-2.0) and Mole (https://github.com/cyber-defence-campus/mole,
+  Cyber-Defence-Campus, Apache-2.0) are Binary Ninja plugins for generic
+  source-to-sink taint with user-defined patterns; they do not pre-model the RPC
+  opnum, path parameter, impersonation state and coercion verdict.
+
+No code from these projects is used; this implementation follows the public
+[MS-EFSR], [MS-RPRN], [MS-DFSNM] and [MS-FSRVP] specifications and the public NDR
+format-string documentation. This project is not affiliated with or endorsed by
+any of them.
+
+## Development
+
+Run the tests the way CI does, under CPython 3.10 to 3.13:
+
+```
+python -m pip install pytest "coverage[toml]"
+python -m coverage run -m pytest tests/ -v
+python -m coverage report
+```
+
+The core is pure standard-library Python with no Binary Ninja dependency; the
+tests run against a small stand-in for the Binary Ninja API in
+`tests/fake_binaryninja/`.
+
+Opt-in environment variables for the tests:
+
+| Variable | Effect |
+| --- | --- |
+| `BN_INSTALL_DIR` | path to a Binary Ninja installation, so `tests/test_api_conformance.py` can check the API surface instead of skipping |
+| `COERCION_GADGET_FINDER_PERF` | enable the opt-in wall-clock timing assertions (off by default so shared CI runners do not fail on timing) |
+
+## License
+
+MIT. Third-party material kept in this repository, each under its own notice:
+
+- `.github/workflows/release.yml` is copied unmodified from the Binary Ninja
+  sample plugin (`Vector35/sample_plugin`, MIT); see `.github/PROVENANCE.md`.
+- `tests/fake_binaryninja/` is a small stand-in for the Binary Ninja Python API
+  (`Vector35/binaryninja-api`, MIT); see `tests/fake_binaryninja/PROVENANCE.md`.
+
+MIT, see [LICENSE](LICENSE).
