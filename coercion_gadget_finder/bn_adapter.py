@@ -2,13 +2,13 @@
 
 This module and ``plugin.py`` are the only ones that import ``binaryninja``.
 
-Coercion Gadget Finder is a ``bn_analysis`` plugin: it consumes the structured
-analysis the research workflow exports from Binary Ninja (per opnum, the
-parameters with their NDR descriptors, the forward-reach to each sink, and the
-impersonation state at the sink), it does not parse the binary's bytes itself.
-This adapter therefore only reads that exported JSON (from a file the user picks
-or from a view-metadata key the workflow writes), hands it to the pure core, and
-shows or writes the result; the core makes every decision.
+Coercion Gadget Finder is a ``bn_analysis`` plugin: it consumes structured
+analysis data the user supplies in the documented JSON input schema (per opnum,
+the parameters with their NDR descriptors, the forward-reach to each sink, and
+the impersonation state at the sink), it does not parse the binary's bytes
+itself. This adapter therefore only reads that JSON (from a file the user picks
+or from a view-metadata key the user's own tooling writes), hands it to the pure
+core, and shows or writes the result; the core makes every decision.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ __all__ = [
 ]
 
 LOGGER_NAME = "Coercion Gadget Finder"
-#: View-metadata key the research workflow may write the exported interface data under.
+#: View-metadata key the user's own tooling may write the interface data under.
 METADATA_KEY = "coercion_gadget_finder.interface"
 #: Hard cap on the size of an interface JSON file the plugin will read (16 MiB).
 MAX_FILE_BYTES = 16 * 1024 * 1024
@@ -160,5 +160,13 @@ def interface_from_metadata(bv: Any, key: str = METADATA_KEY) -> Optional[Any]:
 
 
 def write_json(path: str, text: str) -> None:
-    """Write ``text`` to ``path`` as UTF-8 (the caller renders the JSON)."""
-    Path(path).write_text(text, encoding="utf-8")
+    """Write ``text`` to ``path`` as UTF-8 (the caller renders the JSON).
+
+    Raises :class:`~coercion_gadget_finder.core.errors.ParseError` naming the
+    path and the reason when the file cannot be written (a read-only folder, a
+    locked file), so the command's message box says what went wrong.
+    """
+    try:
+        Path(path).write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise ParseError(f"could not write {path}: {exc}") from exc

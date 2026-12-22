@@ -73,3 +73,24 @@ def test_oversized_name_raises():
 def test_none_name_is_empty_other():
     info = classify_param(None, None)
     assert info.name == "" and info.category == ParamCategory.OTHER and not info.path_bearing
+
+
+@pytest.mark.parametrize("kind", ["FC_C_WSTRING", "FC_C_CSTRING", "FC_CSTRING", "FC_WSTRING", "FC_BSTRING",
+                                  "FC_C_BSTRING", "FC_SSTRING", "FC_C_SSTRING"])
+def test_ndr_string_format_characters_carry_a_path(kind):
+    info = classify_param("FileName", kind)
+    assert info.path_bearing and not info.system_handle
+
+
+@pytest.mark.parametrize("kind", ["FC_BIND_CONTEXT", "FC_BIND_PRIMITIVE", "FC_BIND_GENERIC", "FC_AUTO_HANDLE",
+                                  "FC_CALLBACK_HANDLE"])
+def test_ndr_handle_format_characters_are_handles(kind):
+    info = classify_param("hShare", kind)
+    assert info.system_handle and not info.path_bearing
+
+
+@pytest.mark.parametrize("kind", ["FC_USMALL", "FC_WCHAR", "FC_ENUM32", "FC_UINT3264", "FC_ERROR_STATUS_T",
+                                  "FC_IGNORE"])
+def test_ndr_scalar_format_characters_veto_a_path_name(kind):
+    assert not classify_param("FileCount", kind).path_bearing
+    assert not classify_param("dwShareMode", kind).path_bearing

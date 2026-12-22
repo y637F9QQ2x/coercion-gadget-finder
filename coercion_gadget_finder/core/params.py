@@ -1,7 +1,7 @@
 """Classify an RPC parameter as path-bearing, a system handle, or neither.
 
-Classification uses two independent signals, exactly the pair the research
-workflow supplies from Binary Ninja: the parameter name (a PetitPotam-shape
+Classification uses two independent signals, both supplied by the caller in
+the documented input schema: the parameter name (a PetitPotam-shape
 gadget almost always names the coercible argument ``*Path``, ``*File``,
 ``*Share``, ``*UNC``, ``*Location`` or ``*Store``) and the NDR descriptor of
 the argument (a conformant string carries a path; a context handle does not).
@@ -42,12 +42,16 @@ STRING_NDR_KINDS = frozenset({
     "string", "conformant_string", "conformant_varying_string", "varying_string",
     "wchar_string", "wstring", "lpwstr", "lpcwstr", "pwstr", "wchar_t_string",
     "unique_wstr", "ref_wstr", "ptr_wstr", "char_string", "cstr", "wstr",
+    # NDR format characters (FC_ prefix removed by normalize_ndr_kind)
+    "cstring", "c_cstring", "c_wstring", "bstring", "c_bstring", "sstring", "c_sstring",
 })
 
 #: NDR descriptors that are opaque handles, never attacker text.
 HANDLE_NDR_KINDS = frozenset({
     "handle_t", "context_handle", "ndr_context_handle", "ndr64_context_handle",
     "rpc_binding_handle", "system_handle", "pcontext_handle",
+    # NDR format characters (FC_ prefix removed by normalize_ndr_kind)
+    "bind_context", "bind_primitive", "bind_generic", "auto_handle", "callback_handle",
 })
 
 #: NDR descriptors that are scalars, never a path even when the name says so.
@@ -55,6 +59,8 @@ NON_STRING_NDR_KINDS = frozenset({
     "byte", "char", "small", "short", "long", "hyper", "int", "int3264",
     "dword", "ulong", "ushort", "uchar", "uint", "boolean", "float", "double",
     "enum", "enum16", "guid", "void",
+    # NDR format characters (FC_ prefix removed by normalize_ndr_kind)
+    "usmall", "wchar", "enum32", "uint3264", "error_status_t", "ignore",
 })
 
 

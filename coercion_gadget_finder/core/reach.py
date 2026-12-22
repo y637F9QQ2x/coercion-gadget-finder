@@ -1,7 +1,7 @@
 """Classify a supplied forward-reach edge: which sink a parameter reaches and its family.
 
-The caller supplies, per opnum, the forward-reach the research workflow computed
-in Binary Ninja (``bn_forward_reach`` / ``bn_sinks``): a list of
+The caller supplies, per opnum, the forward-reach from its own Binary Ninja
+analysis in the documented input schema: a list of
 ``{param, sink, sink_kind?, strips_remote_path?}`` edges from an argument to a
 filesystem, UNC, certificate-store, LoadLibrary or registry sink. This module
 only names the sink family (so a caller need not pre-classify every Win32 and
@@ -10,6 +10,7 @@ Nt variant) and decides whether the family can be driven by a remote/UNC path.
 
 from __future__ import annotations
 
+import re
 from types import MappingProxyType
 from typing import Mapping
 
@@ -50,6 +51,22 @@ SINK_KINDS: Mapping[str, SinkKind] = MappingProxyType({
     "zwopenfile": SinkKind.FILESYSTEM,
     "shfileoperation": SinkKind.FILESYSTEM,
     "shcreatedirectory": SinkKind.FILESYSTEM,
+    "createsymboliclink": SinkKind.FILESYSTEM,
+    "pathfileexists": SinkKind.FILESYSTEM,
+    "getnamedsecurityinfo": SinkKind.FILESYSTEM,
+    "setnamedsecurityinfo": SinkKind.FILESYSTEM,
+    "getvolumepathname": SinkKind.FILESYSTEM,
+    "getvolumeinformation": SinkKind.FILESYSTEM,
+    "getdiskfreespace": SinkKind.FILESYSTEM,
+    "getprivateprofilestring": SinkKind.FILESYSTEM,
+    "writeprivateprofilestring": SinkKind.FILESYSTEM,
+    "ntqueryattributesfile": SinkKind.FILESYSTEM,
+    "ntqueryfullattributesfile": SinkKind.FILESYSTEM,
+    "zwqueryattributesfile": SinkKind.FILESYSTEM,
+    "zwqueryfullattributesfile": SinkKind.FILESYSTEM,
+    "iocreatefile": SinkKind.FILESYSTEM,
+    "fltcreatefile": SinkKind.FILESYSTEM,
+    "fltcreatefileex": SinkKind.FILESYSTEM,
     # explicit UNC / network share
     "wnetaddconnection": SinkKind.UNC,
     "wnetaddconnection2": SinkKind.UNC,
@@ -58,16 +75,22 @@ SINK_KINDS: Mapping[str, SinkKind] = MappingProxyType({
     "netuseadd": SinkKind.UNC,
     "netpgetfilesecurity": SinkKind.UNC,
     "regconnectregistry": SinkKind.UNC,
+    "openbackupeventlog": SinkKind.UNC,
     # certificate store
     "certopenstore": SinkKind.CERTIFICATE,
     "certopensystemstore": SinkKind.CERTIFICATE,
     "certregistersystemstore": SinkKind.CERTIFICATE,
     "certaddencodedcertificatetostore": SinkKind.CERTIFICATE,
+    "cryptqueryobject": SinkKind.CERTIFICATE,
     # module load
     "loadlibrary": SinkKind.LOADLIBRARY,
     "loadlibraryex": SinkKind.LOADLIBRARY,
     "loadpackagedlibrary": SinkKind.LOADLIBRARY,
     "ldrloaddll": SinkKind.LOADLIBRARY,
+    # process image load (an image path on a share is opened over SMB)
+    "createprocess": SinkKind.LOADLIBRARY,
+    "createprocessasuser": SinkKind.LOADLIBRARY,
+    "shellexecute": SinkKind.LOADLIBRARY,
     # registry (not remotely coercible on its own)
     "regopenkey": SinkKind.REGISTRY,
     "regopenkeyex": SinkKind.REGISTRY,
@@ -84,9 +107,18 @@ SINK_KINDS: Mapping[str, SinkKind] = MappingProxyType({
 _UNC_CAPABLE = frozenset(UNC_CAPABLE_KINDS)
 
 
-def _base_name(name: object) -> str:
-    """Fold a sink spelling to its lookup key: drop namespace, module, trailing A/W and ``Ex``/digits.
+#: Symbol prefixes that wrap an API name without changing it: the import-table
+#: pointer (``__imp_``, x86 ``__imp__``) and a jump thunk (``j_``).
+_WRAPPER_PREFIXES = ("imp_", "j_")
+_STDCALL_SUFFIX = re.compile(r"@[0-9]+$")
 
+
+def _base_name(name: object) -> str:
+    """Fold a sink spelling to its lookup key: drop namespace, module and symbol decoration.
+
+    Removes a namespace or module qualifier, leading underscores, an import or
+    thunk prefix (``__imp_``, ``j_``) and an x86 stdcall ``@N`` suffix; the
+    trailing A/W and ``Ex``/digits are folded later by :func:`_candidates`.
     Total: an oversized integer or string folds to ``""`` (hence an ``OTHER``
     sink), so this never raises on hostile input.
     """
@@ -94,7 +126,14 @@ def _base_name(name: object) -> str:
     for separator in ("!", "::", "."):
         if separator in text:
             text = text.rsplit(separator, 1)[-1]
-    text = text.lstrip("_").lower()
+    text = _STDCALL_SUFFIX.sub("", text).lstrip("_").lower()
+    changed = True
+    while changed:  # each pass shortens the text, so this terminates
+        changed = False
+        for prefix in _WRAPPER_PREFIXES:
+            if text.startswith(prefix) and len(text) > len(prefix):
+                text = text[len(prefix):].lstrip("_")
+                changed = True
     return text
 
 

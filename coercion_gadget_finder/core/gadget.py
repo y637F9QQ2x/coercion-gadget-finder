@@ -1,7 +1,7 @@
 """Compose parameters, forward-reach and impersonation state into a coercion-gadget verdict.
 
-This is the higher-order analysis the plugin adds over the generic dataflow
-primitives the research workflow already has: for every opnum it correlates the
+This is the higher-order analysis the plugin adds over generic dataflow facts
+the caller supplies in the documented input schema: for every opnum it correlates the
 path-bearing parameters (:mod:`.params`), the sinks they reach
 (:mod:`.reach`) and the impersonation state at each sink (:mod:`.state`), and
 emits one named coercion-gadget row (:class:`.model.OpnumRow`). The composition,
@@ -27,6 +27,7 @@ from .model import (
     ParamInfo,
     ReachInfo,
     Report,
+    SinkKind,
     Verdict,
 )
 from .params import classify_param
@@ -81,11 +82,42 @@ def _classify_params(raw_params: Sequence[Any], limits: Limits, where: str) -> T
     return tuple(params)
 
 
+def _resolve_param(param_name: str, params_by_name: Mapping[str, ParamInfo],
+                   folded: Mapping[str, Tuple[str, ...]], label: str,
+                   warnings: List[str]) -> Optional[ParamInfo]:
+    """The parameter an edge names: an exact match first, then a unique case-insensitive one.
+
+    A name that matches no parameter, or several parameters case-insensitively,
+    adds a warning and resolves to None (the edge is then not path-bearing).
+    """
+    if param_name in params_by_name:
+        return params_by_name[param_name]
+    matches = folded.get(param_name.lower(), ())
+    if len(matches) == 1:
+        warnings.append(f"{label}: param {_describe_value(param_name)} matched parameter "
+                        f"{_describe_value(matches[0])} ignoring case")
+        return params_by_name[matches[0]]
+    if matches:
+        warnings.append(f"{label}: param {_describe_value(param_name)} matches several parameters ignoring case; "
+                        "the edge is treated as not path-bearing")
+    else:
+        warnings.append(f"{label}: param {_describe_value(param_name)} names no parameter of this opnum; "
+                        "the edge is treated as not path-bearing")
+    return None
+
+
 def _reach_edges(raw_reach: Sequence[Any], params_by_name: Mapping[str, ParamInfo], limits: Limits,
-                 where: str) -> Tuple[ReachInfo, ...]:
+                 where: str, label: str,
+                 warnings: List[str]) -> Tuple[Tuple[ReachInfo, ...], Tuple[str, ...]]:
+    """The classified edges and, per edge, the name of the parameter it resolved to ("" when none)."""
     if len(raw_reach) > limits.max_reaches:
         raise LimitError(f"more than {limits.max_reaches} forward-reach edges", where=where)
+    folded_lists: Dict[str, List[str]] = {}
+    for known in params_by_name:
+        folded_lists.setdefault(known.lower(), []).append(known)
+    folded = {key: tuple(value) for key, value in folded_lists.items()}
     edges: List[ReachInfo] = []
+    resolved: List[str] = []
     for index, entry in enumerate(raw_reach):
         item = _require_mapping(entry, f"{where} forward_reach {index}")
         param_name = bounded_text(item.get("param"), limits.max_name_len, f"{where} forward_reach {index}")
@@ -93,7 +125,9 @@ def _reach_edges(raw_reach: Sequence[Any], params_by_name: Mapping[str, ParamInf
         kind = classify_sink(sink, item.get("sink_kind"))
         strips = _as_bool(item.get("strips_remote_path"))
         reach_imp = parse_impersonation(item.get("impersonation")) if "impersonation" in item else None
-        path_bearing = param_name in params_by_name and params_by_name[param_name].path_bearing
+        param = _resolve_param(param_name, params_by_name, folded, f"{label} forward_reach[{index}]", warnings)
+        path_bearing = param is not None and param.path_bearing
+        resolved.append(param.name if param is not None else "")
         edges.append(ReachInfo(
             param=param_name,
             sink=sink,
@@ -103,7 +137,18 @@ def _reach_edges(raw_reach: Sequence[Any], params_by_name: Mapping[str, ParamInf
             impersonation=reach_imp if reach_imp is not None else Impersonation.UNKNOWN,
             path_bearing=path_bearing,
         ))
-    return tuple(edges)
+    return tuple(edges), tuple(resolved)
+
+
+#: Names listed in one reason before the rest is summarized as "and N more".
+_REASON_NAMES = 16
+
+
+def _name_list(names: Sequence[str]) -> str:
+    shown = ", ".join(names[:_REASON_NAMES])
+    if len(names) > _REASON_NAMES:
+        shown += f" and {len(names) - _REASON_NAMES} more"
+    return shown
 
 
 def _verdict_for(impersonation: Impersonation) -> Verdict:
@@ -123,6 +168,26 @@ def _describe_value(value: Any) -> str:
     return type(value).__name__
 
 
+def _undecided_reasons(path_params: Sequence[str], edges: Sequence[ReachInfo],
+                       resolved: Sequence[str]) -> List[str]:
+    """Extra reasons for a no-gadget row whose negative rests on missing input, not on a confirmed sink."""
+    reasons: List[str] = []
+    covered = set(resolved)
+    unreached = [name for name in path_params if name not in covered]
+    if unreached:
+        reasons.append(f"no forward-reach edge was supplied for path parameter(s) {_name_list(unreached)}; "
+                       "their sinks are undecided")
+    unknown_sinks: List[str] = []
+    for edge in edges:
+        sink = edge.sink or "(unnamed sink)"
+        if edge.path_bearing and edge.sink_kind is SinkKind.OTHER and sink not in unknown_sinks:
+            unknown_sinks.append(sink)
+    if unknown_sinks:
+        reasons.append(f"sink(s) not in the built-in table, so not treated as UNC-capable: {_name_list(unknown_sinks)}; "
+                       "declare sink_kind to classify them")
+    return reasons
+
+
 def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
                    opnum_default: Impersonation, treat_unknown_as_self: bool,
                    warnings: List[str]) -> OpnumRow:
@@ -137,6 +202,14 @@ def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
     name = bounded_text(entry.get("name"), limits.max_name_len, where)
     params = _classify_params(_sequence(entry.get("params"), f"{where} params"), limits, where)
     params_by_name = {param.name: param for param in params}
+    if len(params_by_name) != len(params):
+        seen_names: Dict[str, int] = {}
+        for param in params:
+            seen_names[param.name] = seen_names.get(param.name, 0) + 1
+        for param_name, times in seen_names.items():
+            if times > 1:
+                warnings.append(f"opnums[{index}]: parameter name {_describe_value(param_name)} appears {times} times; "
+                                "forward-reach edges match the last one")
     path_params = tuple(param.name for param in params if param.path_bearing)
     handle_params = tuple(param.name for param in params if param.system_handle)
 
@@ -144,8 +217,8 @@ def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
     if "impersonation_at_sink" in entry:
         row_default = parse_impersonation(entry.get("impersonation_at_sink"))
 
-    edges = _reach_edges(_sequence(entry.get("forward_reach"), f"{where} forward_reach"),
-                         params_by_name, limits, where)
+    edges, resolved = _reach_edges(_sequence(entry.get("forward_reach"), f"{where} forward_reach"),
+                                   params_by_name, limits, where, f"opnums[{index}]", warnings)
 
     coercion: List[ReachInfo] = []
     stripped: List[ReachInfo] = []
@@ -188,6 +261,7 @@ def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
         verdict = Verdict.NO_GADGET
         if path_params:
             reasons.append("path-bearing parameter(s) present, but none reaches a UNC-capable sink")
+            reasons.extend(_undecided_reasons(path_params, edges, resolved))
         else:
             reasons.append("no path-bearing parameter")
         row_imp = Impersonation.UNKNOWN

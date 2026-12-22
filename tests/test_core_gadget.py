@@ -204,3 +204,90 @@ def test_progress_callback_exception_aborts_the_analysis():
     with pytest.raises(Stop):
         analyze_interface(_iface([_opnum(i, "Op", [], []) for i in range(5)]), progress=progress)
     assert seen == [0, 1]
+
+
+def test_case_mismatched_reach_param_matches_with_a_warning():
+    reach = [{"param": "filename", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", FILE_PARAM, reach, "self")]))
+    row = report.rows[0]
+    assert row.verdict is Verdict.COERCION_GADGET
+    assert row.coercion_edges[0].param == "filename"  # the supplied text is reported unchanged
+    (warning,) = report.warnings
+    assert warning.startswith("opnums[0] forward_reach[0]:") and "matched parameter 'FileName' ignoring case" in warning
+
+
+def test_unknown_reach_param_is_warned_and_not_path_bearing():
+    reach = [{"param": "arg2", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", FILE_PARAM, reach, "self")]))
+    row = report.rows[0]
+    assert row.verdict is Verdict.NO_GADGET and not row.other_reaches[0].path_bearing
+    (warning,) = report.warnings
+    assert "param 'arg2' names no parameter of this opnum" in warning
+
+
+def test_exact_match_wins_over_case_insensitive():
+    params = [{"name": "FileName", "ndr_kind": "ulong"}, {"name": "filename", "ndr_kind": "conformant_string"}]
+    reach = [{"param": "filename", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", params, reach, "self")]))
+    assert report.rows[0].verdict is Verdict.COERCION_GADGET and report.warnings == ()
+
+
+def test_ambiguous_case_insensitive_reach_param_is_warned():
+    params = [{"name": "FileName", "ndr_kind": "conformant_string"}, {"name": "FILENAME", "ndr_kind": "ulong"}]
+    reach = [{"param": "filename", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", params, reach, "self")]))
+    assert report.rows[0].verdict is Verdict.NO_GADGET
+    (warning,) = report.warnings
+    assert "matches several parameters ignoring case" in warning
+
+
+def test_duplicate_param_names_are_warned_and_last_wins():
+    params = [{"name": "FileName", "ndr_kind": "ulong"}, {"name": "Flags", "ndr_kind": "ulong"},
+              {"name": "FileName", "ndr_kind": "conformant_string"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", params, FS_REACH, "self")]))
+    assert report.rows[0].verdict is Verdict.COERCION_GADGET
+    (warning,) = report.warnings
+    assert warning == "opnums[0]: parameter name 'FileName' appears 2 times; forward-reach edges match the last one"
+
+
+def test_no_gadget_reasons_name_unreached_path_params():
+    params = FILE_PARAM + [{"name": "Flags", "ndr_kind": "ulong"}]
+    reach = [{"param": "Flags", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(1, "Op", params, reach, "self")]))
+    row = report.rows[0]
+    assert row.verdict is Verdict.NO_GADGET
+    assert row.reasons[0] == "path-bearing parameter(s) present, but none reaches a UNC-capable sink"
+    assert row.reasons[1] == ("no forward-reach edge was supplied for path parameter(s) FileName; "
+                              "their sinks are undecided")
+    assert len(row.reasons) == 2
+
+
+def test_no_gadget_reasons_name_unclassified_sinks():
+    reach = [{"param": "FileName", "sink": "InternalOpenThing"}, {"param": "FileName", "sink": "InternalOpenThing"},
+             {"param": "FileName", "sink": ""}, {"param": "FileName", "sink": "RegOpenKeyExW"}]
+    report = analyze_interface(_iface([_opnum(2, "Op", FILE_PARAM, reach, "self")]))
+    row = report.rows[0]
+    assert row.verdict is Verdict.NO_GADGET and len(row.reasons) == 2
+    assert row.reasons[1] == ("sink(s) not in the built-in table, so not treated as UNC-capable: "
+                              "InternalOpenThing, (unnamed sink); declare sink_kind to classify them")
+
+
+def test_no_gadget_reasons_confirmed_negative_adds_nothing():
+    reach = [{"param": "FileName", "sink": "RegOpenKeyExW"}]
+    report = analyze_interface(_iface([_opnum(3, "Op", FILE_PARAM, reach, "self")]))
+    assert report.rows[0].reasons == ("path-bearing parameter(s) present, but none reaches a UNC-capable sink",)
+
+
+def test_no_gadget_reason_name_lists_are_bounded():
+    params = [{"name": f"File{i}", "ndr_kind": "conformant_string"} for i in range(20)]
+    reach = [{"param": "File0", "sink": "RegOpenKeyExW"}]
+    report = analyze_interface(_iface([_opnum(4, "Op", params, reach)]))
+    reason = report.rows[0].reasons[1]
+    assert "File1, File2" in reason and "File16" in reason and "File17" not in reason
+    assert "and 3 more" in reason
+
+
+def test_declared_sink_kind_still_turns_an_unknown_sink_into_a_gadget():
+    reach = [{"param": "FileName", "sink": "InternalOpenThing", "sink_kind": "filesystem"}]
+    report = analyze_interface(_iface([_opnum(5, "Op", FILE_PARAM, reach, "self")]))
+    assert report.rows[0].verdict is Verdict.COERCION_GADGET

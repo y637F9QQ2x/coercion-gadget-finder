@@ -230,3 +230,14 @@ def test_metadata_stored_as_bytes_is_analyzed():
     bv = binaryninja.BinaryView()
     bv.store_metadata(plugin.adapter.METADATA_KEY, json.dumps(GADGET).encode("utf-8"))
     assert plugin.cmd_analyze_metadata(bv)["gadget_opnums"] == [0]
+
+
+def test_export_write_failure_shows_the_path(tmp_path):
+    binaryninja.UI_ENABLED = True
+    binaryninja.queue_response("open", _write(tmp_path, GADGET))
+    out = tmp_path / "missing-folder" / "report.json"
+    binaryninja.queue_response("save", str(out))
+    assert plugin.cmd_export_json(binaryninja.BinaryView()) is None
+    text = binaryninja.MESSAGES[-1][1]
+    assert text.startswith(f"could not write {out}:") and "details are in the log" not in text
+    assert any(level == "error" and "could not write" in t for level, t, _log in binaryninja.LOG)

@@ -167,3 +167,11 @@ def test_read_interface_metadata_backend_failure_is_unreadable():
     data, problem = adapter.read_interface_metadata(bv)
     assert data is None and "backend down" in problem
     assert any(level == "warn" for level, _text, _log in binaryninja.LOG)
+
+
+def test_write_json_failure_names_the_path(tmp_path):
+    out = tmp_path / "missing-folder" / "out.json"
+    with pytest.raises(ParseError) as caught:
+        adapter.write_json(str(out), "{}\n")
+    assert str(caught.value).startswith(f"could not write {out}:")
+    assert not out.exists()

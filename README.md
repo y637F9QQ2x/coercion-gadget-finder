@@ -2,8 +2,8 @@
 
 Coercion Gadget Finder turns structured RPC analysis into a per-opnum
 forced-authentication / confused-deputy verdict. For every opnum of a Windows
-local-IPC interface it correlates three facts the research workflow exports from
-Binary Ninja, and emits one named coercion-gadget row:
+local-IPC interface it correlates three facts you supply from your own Binary
+Ninja analysis, and emits one named coercion-gadget row:
 
 1. the parameters that can carry an attacker-controlled path, classified from
    their name (`*Path`, `*File`, `*Share`, `*UNC`, `*Location`, `*Store`) and
@@ -36,8 +36,9 @@ standard library.
 
 ## Input format
 
-The plugin consumes one RPC interface as a JSON object (the structured export of
-the research workflow's Binary Ninja analysis):
+The plugin consumes one RPC interface as a JSON object. The schema below is the
+input contract: produce it from your own analysis of the server binary (by hand,
+or with any script or tool that emits this shape):
 
 ```json
 {
@@ -69,7 +70,8 @@ Run the commands from the `Plugins > Coercion Gadget Finder` menu:
   loads an exported interface JSON file and shows the coercion-gadget report.
 - `Plugins > Coercion Gadget Finder > Analyze Coercion Gadgets from View Metadata`
   analyzes interface data stored in this view's metadata (under
-  `coercion_gadget_finder.interface`), which the research workflow can write.
+  `coercion_gadget_finder.interface`), which your own script can write with
+  `bv.store_metadata` as a JSON string in the schema above.
 - `Plugins > Coercion Gadget Finder > Export Coercion Gadget Report...`
   loads an interface JSON file and writes the full report as JSON.
 
@@ -109,6 +111,11 @@ Settings live under `Settings > Coercion Gadget Finder`:
 - The sink table covers the common filesystem, UNC, certificate-store,
   `LoadLibrary` and registry APIs; an unrecognized sink is reported as `other`
   and is not treated as UNC-capable unless the caller declares its `sink_kind`.
+- Input limits: an interface file larger than 16 MiB is rejected; at most 65536
+  opnums are analyzed (the rest are dropped with a warning that names "at least"
+  how many were present, and the report is marked truncated); an opnum with more
+  than 4096 parameters or more than 4096 forward-reach edges, or any name or NDR
+  descriptor longer than 4096 characters, is rejected with an error.
 
 ## Prior art
 
