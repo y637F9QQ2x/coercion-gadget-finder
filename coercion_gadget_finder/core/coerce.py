@@ -26,6 +26,7 @@ of these helpers, so the bound lives in exactly one place:
 
 from __future__ import annotations
 
+import sys
 from typing import Any, Optional
 
 from .errors import ParseError
@@ -52,8 +53,18 @@ def _decimal_digit_upper_bound(value: int) -> int:
 
 
 def _int_within(value: int, max_len: int) -> bool:
-    """Whether ``str(value)`` is safe and at most ``max_len`` characters long."""
-    return _decimal_digit_upper_bound(value) <= max_len
+    """Whether ``str(value)`` is safe and at most ``max_len`` characters long.
+
+    The bound is also checked against the interpreter's own int-to-str limit
+    (``sys.get_int_max_str_digits()``, 0 when disabled), which a caller may
+    raise ``max_len`` past or which the host interpreter may have lowered.
+    """
+    digits = _decimal_digit_upper_bound(value)
+    if digits > max_len:
+        return False
+    getter = getattr(sys, "get_int_max_str_digits", None)
+    interpreter_limit = getter() if callable(getter) else 0
+    return not interpreter_limit or digits <= interpreter_limit
 
 
 def bounded_text(value: Any, max_len: int, where: Optional[str] = None) -> str:

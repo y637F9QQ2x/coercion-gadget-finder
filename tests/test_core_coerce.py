@@ -84,3 +84,73 @@ def test_opt_int_respects_custom_bound():
     assert opt_int(123456, max_len=6) == 123456
     with pytest.raises(ParseError):
         opt_int(10 ** 20, max_len=6)
+
+
+# --- the bound also honors the interpreter's own int-to-str digit limit ---------------------------------------
+
+_HAS_DIGIT_LIMIT = hasattr(__import__("sys"), "set_int_max_str_digits")
+
+
+@pytest.fixture
+def low_digit_limit():
+    import sys
+
+    if not _HAS_DIGIT_LIMIT:
+        pytest.skip("interpreter has no int-to-str digit limit")
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        yield
+    finally:
+        sys.set_int_max_str_digits(previous)
+
+
+def test_lowered_interpreter_limit_never_escapes_as_value_error(low_digit_limit):
+    from coercion_gadget_finder.core.gadget import analyze_interface
+
+    value = 10 ** 1000  # within the default 4096 bound, past the lowered 640-digit limit
+    with pytest.raises(ParseError):
+        bounded_text(value, 4096)
+    with pytest.raises(ParseError):
+        opt_int(value, 4096)
+    assert fold_text(value) == ""
+    for field in ("name", "uuid"):
+        with pytest.raises(ParseError):
+            analyze_interface({field: value, "opnums": []})
+    with pytest.raises(ParseError):
+        analyze_interface({"opnums": [{"opnum": value, "params": [], "forward_reach": []}]})
+    with pytest.raises(ParseError):
+        analyze_interface({"opnums": [{"opnum": 0, "params": [],
+                                       "forward_reach": [{"param": "p", "sink": value}]}]})
+    assert bounded_text(10 ** 100, 4096) == str(10 ** 100)  # small ints still render
+
+
+def test_large_max_name_len_never_escapes_as_value_error():
+    import sys
+
+    from coercion_gadget_finder.core.gadget import analyze_interface
+    from coercion_gadget_finder.core.model import Limits
+
+    if not _HAS_DIGIT_LIMIT or not sys.get_int_max_str_digits():
+        pytest.skip("interpreter has no int-to-str digit limit in force")
+    value = 10 ** 9000  # bit_length // 3 + 1 is under 10000 but past the interpreter limit
+    with pytest.raises(ParseError):
+        bounded_text(value, 10000)
+    with pytest.raises(ParseError):
+        opt_int(value, 10000)
+    assert fold_text(value, 10000) == ""
+    with pytest.raises(ParseError):
+        analyze_interface({"name": value, "opnums": []}, limits=Limits(max_name_len=10000))
+
+
+def test_disabled_interpreter_limit_uses_max_len_only():
+    import sys
+
+    if not _HAS_DIGIT_LIMIT:
+        pytest.skip("interpreter has no int-to-str digit limit")
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        assert bounded_text(10 ** 5000, 6000) == str(10 ** 5000)
+    finally:
+        sys.set_int_max_str_digits(previous)

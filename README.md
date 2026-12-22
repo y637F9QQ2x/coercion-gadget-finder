@@ -16,8 +16,7 @@ Binary Ninja, and emits one named coercion-gadget row:
 When a path-bearing parameter reaches a UNC-capable sink while the server runs
 reverted to self, the server is a confused deputy that will authenticate to an
 attacker-chosen host: the PetitPotam / PrinterBug / DFSCoerce shape. The plugin
-reports that verdict across every opnum present in the interface, not a fixed
-list of known functions.
+reports that verdict for every opnum present in the supplied interface data.
 
 The analysis is detection only. It identifies vulnerable surfaces and emits no
 exploit, payload or coercion request. It parses no bytes: it consumes the
@@ -119,18 +118,18 @@ any of them.
 
 - Coercer (https://github.com/p0dalirius/Coercer, p0dalirius / Remi Gascou,
   GPL-2.0) is a runtime tool that sends live MS-RPC to coerce a target and
-  confirms over the wire; it tests a fixed list of known functions and needs a
-  live target. This plugin is static and offline and covers every opnum present.
+  confirms over the wire. This plugin computes a static, offline verdict for
+  every opnum present in the supplied interface data.
 - NtObjectManager / sandbox-attacksurface-analysis-tools
   (https://github.com/googleprojectzero/sandbox-attacksurface-analysis-tools,
   James Forshaw / Google Project Zero, Apache-2.0) parses RPC servers to
-  interfaces, opnums, parameters and types; the coercion audit on top of it is
-  done by hand. This plugin automates that audit as a named per-opnum row.
+  interfaces, opnums, parameters and types. This plugin turns per-opnum
+  parameter, reach and impersonation facts into a named coercion-gadget row.
 - VulnFanatic (https://github.com/Martyx00/VulnFanatic, Martin Petran,
   Apache-2.0) and Mole (https://github.com/cyber-defence-campus/mole,
   Cyber-Defence-Campus, Apache-2.0) are Binary Ninja plugins for generic
-  source-to-sink taint with user-defined patterns; they do not pre-model the RPC
-  opnum, path parameter, impersonation state and coercion verdict.
+  source-to-sink taint with user-defined patterns. This plugin models the RPC
+  opnum, path parameter, impersonation state and coercion verdict directly.
 
 No code from these projects is used; this implementation follows the public
 [MS-EFSR], [MS-RPRN], [MS-DFSNM] and [MS-FSRVP] specifications and the public NDR

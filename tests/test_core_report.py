@@ -163,3 +163,13 @@ def test_huge_int_in_total_folder_fields_serializes(data):
     # int to the default rather than raising, and the dict stays serializable.
     result = coercion_gadget_finder(data)
     json.dumps(result)  # must not raise the 4300-digit ValueError
+
+
+def test_markdown_escapes_interface_name_and_uuid():
+    report = analyze_interface({"name": "IF\n# Injected\n| a | b |", "uuid": "c6`81\n# x",
+                                "opnums": []})
+    md = markdown_report(report, "T")
+    assert "\n# Injected" not in md and "\n| a | b |" not in md and "\n# x" not in md
+    meta = md.splitlines()[2]
+    assert meta.startswith("IF # Injected \\| a \\| b \\|")
+    assert meta.count("`") == 2 and "c6'81 # x" in meta

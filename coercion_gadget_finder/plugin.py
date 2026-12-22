@@ -3,7 +3,8 @@
 ``register`` is idempotent; the package entry point calls it once when Binary
 Ninja loads the plugin. Every command loads the exported interface data (from a
 file or from view metadata), runs the pure core, and shows or writes the
-coercion-gadget report. Analysis is bounded and fast, so it runs inline.
+coercion-gadget report. Prompts run in the command callback; reading, decoding,
+analysis and rendering run in a cancellable ``BackgroundTaskThread``.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import binaryninja
 from . import bn_adapter as adapter
 from .core import analyze_interface
 from .core.errors import ParseError
+from .core.model import Report
 from .core.report import markdown_report, plaintext_report, report_to_dict
 
 __all__ = ["COMMANDS", "MENU", "SETTINGS", "SETTINGS_GROUP", "Options", "register"]
@@ -86,11 +88,18 @@ def _register_settings() -> None:
             adapter.log("warn", f"could not register setting {key}")
 
 
+class _Cancelled(Exception):
+    """Raised from the progress callback when the user cancels the background task."""
+
+
 def _safe(action: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(action)
     def wrapper(*args: Any) -> Any:
         try:
             return action(*args)
+        except _Cancelled:
+            adapter.log("info", f"{action.__name__}: cancelled")
+            return None
         except ParseError as exc:
             adapter.log("error", f"{action.__name__}: {exc}")
             adapter.show_message(TITLE, str(exc), error=True)
@@ -117,12 +126,63 @@ def _title_for(bv: Any) -> str:
     return f"{TITLE}: {leaf}" if leaf else TITLE
 
 
-def _report(bv: Any, interface: Any, options: Options) -> dict:
-    report = analyze_interface(interface, treat_unknown_as_self=options.treat_unknown_as_self)
-    title = _title_for(bv)
+Progress = Callable[[int, int], None]
+
+#: Opnums between two progress-text updates (the cancel flag is polled on every opnum).
+_PROGRESS_STEP = 256
+
+
+class _AnalysisTask(binaryninja.BackgroundTaskThread):
+    """Run one command's read, decode, analysis and rendering off the UI thread.
+
+    ``work`` receives a progress callback that the core calls before each opnum;
+    it raises :class:`_Cancelled` once the user cancels. The task reports its own
+    errors and shows its own result from ``run()``, because the real
+    ``start()`` returns before ``run()`` executes. ``result`` is populated only
+    for a synchronous caller (the tests' fake API runs ``run()`` inside ``start()``).
+    """
+
+    def __init__(self, work: Callable[[Progress], Any]) -> None:
+        binaryninja.BackgroundTaskThread.__init__(self, f"{TITLE}: analyzing...", True)
+        self._work = work
+        self.result: Any = None
+
+    def _progress(self, done: int, total: int) -> None:
+        if self.cancelled:
+            raise _Cancelled()
+        if done % _PROGRESS_STEP == 0 or done == total:
+            self.progress = f"{TITLE}: analyzed {done} of {total} opnum(s)"
+
+    def run(self) -> None:
+        self.result = _safe(self._work)(self._progress)
+
+
+def _run_task(work: Callable[[Progress], Any]) -> Any:
+    task = _AnalysisTask(work)
+    task.start()
+    return task.result
+
+
+def _analyze(interface: Any, options: Options, progress: Optional[Progress]) -> Report:
+    report = analyze_interface(interface, treat_unknown_as_self=options.treat_unknown_as_self, progress=progress)
+    for warning in report.warnings:
+        adapter.log("warn", warning)
+    return report
+
+
+def _summary(report: Report) -> str:
     summary = (f"{len(report.gadgets)} coercion gadget(s) in {len(report.rows)} opnum(s) "
                f"of {report.interface or 'the interface'}")
-    adapter.log("info", summary)
+    if report.truncated:
+        summary += f" (at least {report.opnums_seen} opnums present; {len(report.rows)} analyzed)"
+    return summary
+
+
+def _report(bv: Any, interface: Any, options: Options, progress: Optional[Progress] = None) -> dict:
+    report = _analyze(interface, options, progress)
+    title = _title_for(bv)
+    summary = _summary(report)
+    adapter.log("warn" if report.truncated else "info", summary)
     if options.show_report:
         adapter.show_report(bv, title,
                             markdown_report(report, title, include_non_gadgets=options.include_non_gadgets),
@@ -137,19 +197,33 @@ def cmd_analyze_file(bv: Any) -> Optional[dict]:
     path = binaryninja.get_open_filename_input("Exported RPC interface analysis (JSON)", "*.json")
     if not path:
         return None
-    interface = adapter.load_interface_file(_decode_path(path))
-    return _report(bv, interface, Options.from_settings())
+    options = Options.from_settings()
+
+    def analyze_file(progress: Progress) -> dict:
+        interface = adapter.load_interface_file(_decode_path(path))
+        return _report(bv, interface, options, progress)
+
+    return _run_task(analyze_file)
 
 
 def cmd_analyze_metadata(bv: Any) -> Optional[dict]:
     """Report the coercion gadgets of the interface data stored in this view's metadata."""
-    interface = adapter.interface_from_metadata(bv)
-    if interface is None:
-        adapter.show_message(TITLE, f"This view stores no interface data under {adapter.METADATA_KEY}.",
-                             warning=True)
-        adapter.log("warn", f"no interface data under {adapter.METADATA_KEY}")
-        return None
-    return _report(bv, interface, Options.from_settings())
+    options = Options.from_settings()
+
+    def analyze_metadata(progress: Progress) -> Optional[dict]:
+        interface, problem = adapter.read_interface_metadata(bv)
+        if problem is not None:
+            adapter.show_message(TITLE, f"The interface data under {adapter.METADATA_KEY} is unreadable: {problem}",
+                                 warning=True)
+            return None
+        if interface is None:
+            adapter.show_message(TITLE, f"This view stores no interface data under {adapter.METADATA_KEY}.",
+                                 warning=True)
+            adapter.log("warn", f"no interface data under {adapter.METADATA_KEY}")
+            return None
+        return _report(bv, interface, options, progress)
+
+    return _run_task(analyze_metadata)
 
 
 def cmd_export_json(bv: Any) -> Optional[str]:
@@ -157,19 +231,26 @@ def cmd_export_json(bv: Any) -> Optional[str]:
     source = binaryninja.get_open_filename_input("Exported RPC interface analysis (JSON)", "*.json")
     if not source:
         return None
-    interface = adapter.load_interface_file(_decode_path(source))
-    options = Options.from_settings()
-    report = analyze_interface(interface, treat_unknown_as_self=options.treat_unknown_as_self)
     destination = binaryninja.get_save_filename_input("Write the coercion-gadget report to", "*.json",
                                                       "coercion-gadgets.json")
     if not destination:
         return None
-    text = json.dumps(report_to_dict(report), indent=2, ensure_ascii=False) + "\n"
-    out = _decode_path(destination)
-    adapter.write_json(out, text)
-    adapter.log("info", f"wrote the coercion-gadget report ({len(report.gadgets)} gadgets) to {out}")
-    adapter.show_message(TITLE, f"Wrote {len(report.gadgets)} coercion gadget(s) to {out}.")
-    return out
+    options = Options.from_settings()
+
+    def export_json(progress: Progress) -> str:
+        interface = adapter.load_interface_file(_decode_path(source))
+        report = _analyze(interface, options, progress)
+        text = json.dumps(report_to_dict(report), indent=2, ensure_ascii=False) + "\n"
+        out = _decode_path(destination)
+        adapter.write_json(out, text)
+        adapter.log("info", f"wrote the coercion-gadget report ({len(report.gadgets)} gadgets) to {out}")
+        message = f"Wrote {len(report.gadgets)} coercion gadget(s) to {out}."
+        if report.truncated:
+            message += f" Input truncated: at least {report.opnums_seen} opnums present; {len(report.rows)} analyzed."
+        adapter.show_message(TITLE, message)
+        return out
+
+    return _run_task(export_json)
 
 
 def _decode_path(value: Any) -> str:

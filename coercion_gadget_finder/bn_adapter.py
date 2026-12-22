@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 import binaryninja
 
@@ -27,6 +27,7 @@ __all__ = [
     "interface_from_metadata",
     "load_interface_file",
     "log",
+    "read_interface_metadata",
     "show_message",
     "show_report",
     "ui_enabled",
@@ -112,21 +113,50 @@ def load_interface_file(path: str) -> Any:
     return _coerce_json(raw, path)
 
 
-def interface_from_metadata(bv: Any, key: str = METADATA_KEY) -> Optional[Any]:
-    """The interface data a view stores under ``key`` (None when absent or unreadable)."""
+def read_interface_metadata(bv: Any, key: str = METADATA_KEY) -> Tuple[Optional[Any], Optional[str]]:
+    """Read the interface data a view stores under ``key``.
+
+    Returns ``(data, None)`` when readable, ``(None, None)`` when nothing is
+    stored, and ``(None, reason)`` when data is present but unreadable (a failed
+    read, undecodable bytes, invalid JSON, or a value of the wrong type). Every
+    unreadable case is also logged at warn level, naming the key.
+    """
     getter = getattr(bv, "query_metadata", None) if bv is not None else None
     if not callable(getter):
-        return None
+        return None, None
     try:
         value = getter(key)
-    except Exception:  # KeyError when absent, or any backend failure: treat as absent
-        return None
+    except KeyError:  # nothing stored under the key
+        return None, None
+    except Exception as exc:  # any backend failure is a failed read, not absence
+        return _unreadable(key, f"could not read the metadata: {exc}")
+    if isinstance(value, (bytes, bytearray)):  # raw metadata comes back as bytes
+        try:
+            value = bytes(value).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return _unreadable(key, f"not valid UTF-8: {exc}")
     if isinstance(value, str):
         try:
-            return _coerce_json(value, f"metadata {key}")
-        except ParseError:
-            return None
-    return value if isinstance(value, dict) else None
+            return _coerce_json(value, f"metadata {key}"), None
+        except ParseError as exc:
+            return _unreadable(key, str(exc))
+    if isinstance(value, dict):
+        return value, None
+    return _unreadable(key, f"expected a JSON object, found {type(value).__name__}")
+
+
+def _unreadable(key: str, reason: str) -> Tuple[None, str]:
+    log("warn", f"interface data under {key} is unreadable: {reason}")
+    return None, reason
+
+
+def interface_from_metadata(bv: Any, key: str = METADATA_KEY) -> Optional[Any]:
+    """The interface data a view stores under ``key`` (None when absent or unreadable).
+
+    An unreadable value is logged at warn level; use
+    :func:`read_interface_metadata` to tell it apart from absent data.
+    """
+    return read_interface_metadata(bv, key)[0]
 
 
 def write_json(path: str, text: str) -> None:

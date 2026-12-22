@@ -127,3 +127,43 @@ def test_write_json(tmp_path):
     out = tmp_path / "out.json"
     adapter.write_json(str(out), '{"a": 1}\n')
     assert out.read_text(encoding="utf-8") == '{"a": 1}\n'
+
+
+def test_read_interface_metadata_distinguishes_absent_from_unreadable():
+    bv = binaryninja.BinaryView()
+    assert adapter.read_interface_metadata(bv) == (None, None)
+    assert not any(level == "warn" for level, _text, _log in binaryninja.LOG)
+    bv.store_metadata(adapter.METADATA_KEY, "{not json")
+    data, problem = adapter.read_interface_metadata(bv)
+    assert data is None and "not valid JSON" in problem
+    assert any(level == "warn" and adapter.METADATA_KEY in text for level, text, _log in binaryninja.LOG)
+
+
+def test_read_interface_metadata_decodes_bytes():
+    bv = binaryninja.BinaryView()
+    bv.store_metadata(adapter.METADATA_KEY, json.dumps({"opnums": []}).encode("utf-8"))
+    assert adapter.read_interface_metadata(bv) == ({"opnums": []}, None)
+    assert adapter.interface_from_metadata(bv) == {"opnums": []}
+
+
+@pytest.mark.parametrize("value, fragment", [
+    (b"\xff\xfe{", "UTF-8"),
+    (b"[1, 2]", "JSON object"),
+    (42, "found int"),
+    ([1, 2], "found list"),
+])
+def test_read_interface_metadata_unreadable_values_warn(value, fragment):
+    bv = binaryninja.BinaryView()
+    bv.store_metadata(adapter.METADATA_KEY, value)
+    data, problem = adapter.read_interface_metadata(bv)
+    assert data is None and fragment in problem
+    assert adapter.interface_from_metadata(bv) is None
+    assert any(level == "warn" for level, _text, _log in binaryninja.LOG)
+
+
+def test_read_interface_metadata_backend_failure_is_unreadable():
+    bv = binaryninja.BinaryView()
+    bv.metadata_error = RuntimeError("backend down")
+    data, problem = adapter.read_interface_metadata(bv)
+    assert data is None and "backend down" in problem
+    assert any(level == "warn" for level, _text, _log in binaryninja.LOG)

@@ -104,9 +104,9 @@ def _escape(text: str) -> str:
 def markdown_report(report: Report, title: str, *, include_non_gadgets: bool = False) -> str:
     """A Markdown table of the coercion-gadget rows, gadgets first."""
     lines: List[str] = [f"# {_escape(title)}", ""]
-    meta = report.interface or "(unnamed interface)"
+    meta = _escape(report.interface) if report.interface else "(unnamed interface)"
     if report.uuid:
-        meta += f"  `{report.uuid}`"
+        meta += f"  `{_escape(report.uuid).replace('`', chr(39))}`"
     lines.append(meta)
     lines.append("")
     lines.append(f"Analyzed {len(report.rows)} opnum(s); {len(report.gadgets)} coercion gadget(s).")

@@ -15,7 +15,7 @@ exploit, payload or coercion request.
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import Any, List, Mapping, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .coerce import bounded_text, opt_int
 from .errors import LimitError, ParseError
@@ -114,11 +114,25 @@ def _verdict_for(impersonation: Impersonation) -> Verdict:
     return Verdict.LIKELY_GADGET
 
 
+def _describe_value(value: Any) -> str:
+    """A short, render-safe description of a rejected scalar for a warning."""
+    if isinstance(value, str):
+        return repr(value[:64] + "...") if len(value) > 64 else repr(value)
+    if isinstance(value, (bool, float)):
+        return repr(value)
+    return type(value).__name__
+
+
 def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
-                   opnum_default: Impersonation, treat_unknown_as_self: bool) -> OpnumRow:
+                   opnum_default: Impersonation, treat_unknown_as_self: bool,
+                   warnings: List[str]) -> OpnumRow:
     where = f"opnum {index}"
-    opnum = opt_int(entry.get("opnum"), limits.max_name_len, where)
+    raw_opnum = entry.get("opnum")
+    opnum = opt_int(raw_opnum, limits.max_name_len, where)
     if opnum is None or opnum < 0:
+        if raw_opnum is not None:
+            warnings.append(f"opnums[{index}]: opnum value {_describe_value(raw_opnum) if opnum is None else opnum} "
+                            f"is not a non-negative integer; using index {index}")
         opnum = index
     name = bounded_text(entry.get("name"), limits.max_name_len, where)
     params = _classify_params(_sequence(entry.get("params"), f"{where} params"), limits, where)
@@ -196,7 +210,8 @@ def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
 
 
 def analyze_interface(interface: Any, *, limits: Limits = DEFAULT_LIMITS,
-                      treat_unknown_as_self: bool = False) -> Report:
+                      treat_unknown_as_self: bool = False,
+                      progress: Optional[Callable[[int, int], None]] = None) -> Report:
     """Analyze one RPC interface and return its coercion-gadget :class:`.model.Report`.
 
     ``interface`` is the structured Binary Ninja analysis data: a mapping with an
@@ -205,6 +220,13 @@ def analyze_interface(interface: Any, *, limits: Limits = DEFAULT_LIMITS,
     Malformed input raises :class:`.errors.ParseError`; an input larger than
     ``limits`` is truncated and the report records it (``truncated`` and a
     warning naming "at least" how many opnums there were), never dropped silently.
+    An opnum value that is present but not a non-negative integer falls back to
+    the entry's index, and a repeated opnum number is kept; both add a warning.
+
+    ``progress``, when given, is called as ``progress(done, total)`` before each
+    opnum is analyzed. A caller running the analysis in a cancellable background
+    task may raise its own exception from it to abort; that exception propagates
+    unchanged.
     """
     data = _require_mapping(interface, "interface")
     name = bounded_text(data.get("name") or data.get("interface"), limits.max_name_len, "interface")
@@ -223,9 +245,20 @@ def analyze_interface(interface: Any, *, limits: Limits = DEFAULT_LIMITS,
         warnings.append(f"input lists at least {total} opnums; only the first {limits.max_opnums} were analyzed")
 
     rows: List[OpnumRow] = []
+    first_index: Dict[int, int] = {}
+    count = len(processed)
     for index, entry in enumerate(processed):
+        if progress is not None:
+            progress(index, count)
         item = _require_mapping(entry, f"opnums[{index}]")
-        rows.append(_analyze_opnum(item, index, limits, opnum_default, treat_unknown_as_self))
+        row = _analyze_opnum(item, index, limits, opnum_default, treat_unknown_as_self, warnings)
+        if row.opnum in first_index:
+            warnings.append(f"opnums[{index}]: opnum {row.opnum} duplicates opnums[{first_index[row.opnum]}]")
+        else:
+            first_index[row.opnum] = index
+        rows.append(row)
+    if progress is not None:
+        progress(count, count)
 
     return Report(interface=name, uuid=uuid, rows=tuple(rows), warnings=tuple(warnings),
                   truncated=truncated, opnums_seen=total)

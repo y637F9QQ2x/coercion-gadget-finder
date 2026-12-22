@@ -152,3 +152,55 @@ def test_scalar_and_container_fields_are_coerced():
     report = analyze_interface(_iface(opnums))
     row = report.rows[0]
     assert row.opnum == 0 and row.name == "" and row.verdict is Verdict.NO_GADGET
+
+
+@pytest.mark.parametrize("bad", ["bad", -3, 3.0, "-0x10", True, ["x"]])
+def test_bad_opnum_value_falls_back_to_index_with_a_warning(bad):
+    opnums = [{"opnum": 1, "name": "A", "params": [], "forward_reach": []},
+              {"opnum": bad, "name": "B", "params": [], "forward_reach": []}]
+    report = analyze_interface(_iface(opnums))
+    assert [row.opnum for row in report.rows] == [1, 1]
+    assert any(w.startswith("opnums[1]: opnum value") and "using index 1" in w for w in report.warnings)
+    assert any("opnum 1 duplicates opnums[0]" in w for w in report.warnings)
+
+
+def test_missing_opnum_falls_back_to_index_without_a_warning():
+    report = analyze_interface(_iface([{"name": "A", "params": [], "forward_reach": []},
+                                       {"opnum": None, "name": "B", "params": [], "forward_reach": []}]))
+    assert [row.opnum for row in report.rows] == [0, 1] and report.warnings == ()
+
+
+def test_long_bad_opnum_string_is_shortened_in_the_warning():
+    report = analyze_interface(_iface([{"opnum": "z" * 4000, "params": [], "forward_reach": []}]))
+    (warning,) = report.warnings
+    assert len(warning) < 200 and "..." in warning
+
+
+def test_duplicate_opnum_numbers_are_kept_and_warned():
+    opnums = [_opnum(5, "A", [], []), _opnum(5, "B", [], []), _opnum("0x5", "C", [], [])]
+    report = analyze_interface(_iface(opnums))
+    assert [row.name for row in report.rows] == ["A", "B", "C"]
+    assert sum("duplicates opnums[0]" in w for w in report.warnings) == 2
+
+
+def test_progress_callback_is_called_per_opnum():
+    calls = []
+    analyze_interface(_iface([_opnum(i, "Op", [], []) for i in range(3)]),
+                      progress=lambda done, total: calls.append((done, total)))
+    assert calls == [(0, 3), (1, 3), (2, 3), (3, 3)]
+
+
+def test_progress_callback_exception_aborts_the_analysis():
+    class Stop(Exception):
+        pass
+
+    seen = []
+
+    def progress(done, total):
+        seen.append(done)
+        if done == 1:
+            raise Stop()
+
+    with pytest.raises(Stop):
+        analyze_interface(_iface([_opnum(i, "Op", [], []) for i in range(5)]), progress=progress)
+    assert seen == [0, 1]
