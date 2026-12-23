@@ -62,6 +62,13 @@ remote prefix is assumed to survive when `strips_remote_path` is absent, and a
 reach inherits the opnum's `impersonation_at_sink` (or the interface default)
 when it carries no `impersonation` of its own.
 
+A forward-reach `param` is matched to a parameter name exactly first, then by a
+case-insensitive match (with a warning). A name that matches no parameter, or
+several parameters that are classified differently, adds a warning and the edge
+is treated as not path-bearing; a parameter name that appears more than once in
+an opnum also adds a warning. Several edges of one opnum with the same kind of
+mismatch are summarized in one warning that gives their count.
+
 ## Usage
 
 Run the commands from the `Plugins > Coercion Gadget Finder` menu:
@@ -109,8 +116,10 @@ Settings live under `Settings > Coercion Gadget Finder`:
   get right; when they are absent the plugin reports `likely-gadget` or
   `unresolved` rather than guessing.
 - The sink table covers the common filesystem, UNC, certificate-store,
-  `LoadLibrary` and registry APIs; an unrecognized sink is reported as `other`
-  and is not treated as UNC-capable unless the caller declares its `sink_kind`.
+  `LoadLibrary` and registry APIs; process-image APIs (`CreateProcess`,
+  `CreateProcessAsUser`, `ShellExecute`) are classified in the `loadlibrary`
+  family. An unrecognized sink is reported as `other` and is not treated as
+  UNC-capable unless the caller declares its `sink_kind`.
 - Input limits: an interface file larger than 16 MiB is rejected; at most 65536
   opnums are analyzed (the rest are dropped with a warning that names "at least"
   how many were present, and the report is marked truncated); an opnum with more

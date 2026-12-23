@@ -291,3 +291,70 @@ def test_declared_sink_kind_still_turns_an_unknown_sink_into_a_gadget():
     reach = [{"param": "FileName", "sink": "InternalOpenThing", "sink_kind": "filesystem"}]
     report = analyze_interface(_iface([_opnum(5, "Op", FILE_PARAM, reach, "self")]))
     assert report.rows[0].verdict is Verdict.COERCION_GADGET
+
+
+def test_many_unmatched_reach_params_give_one_counted_warning_per_opnum():
+    reach = [{"param": f"arg{i}", "sink": "RegOpenKeyExW"} for i in range(40)]
+    reach += [{"param": "filename", "sink": "RegOpenKeyExW"} for _ in range(3)]
+    report = analyze_interface(_iface([_opnum(0, "Op", FILE_PARAM, reach), _opnum(1, "Op", FILE_PARAM, reach)]))
+    assert len(report.warnings) == 4  # one per category per opnum, not one per edge
+    unmatched = report.warnings[1]
+    assert unmatched.startswith("opnums[0]: 40 forward-reach params name no parameter of this opnum")
+    assert "'arg0', 'arg1'" in unmatched and "'arg15'" in unmatched and "'arg16'" not in unmatched
+    assert unmatched.endswith("and 24 more")
+    assert report.warnings[0] == ("opnums[0]: 3 forward-reach params matched a parameter only ignoring case: "
+                                  "'filename'")
+    assert report.warnings[2].startswith("opnums[1]: 3 forward-reach")
+
+
+def test_ambiguous_reach_param_with_alike_candidates_is_path_bearing():
+    params = [{"name": "FileName", "ndr_kind": "conformant_string"}, {"name": "FILENAME", "ndr_kind": "wstring"}]
+    reach = [{"param": "filename", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", params, reach, "self")]))
+    row = report.rows[0]
+    assert row.verdict is Verdict.COERCION_GADGET and row.coercion_edges[0].param == "filename"
+    (warning,) = report.warnings
+    assert "matches several parameters ignoring case, all classified alike" in warning
+    assert "uses parameter 'FileName'" in warning
+
+
+def test_ambiguous_reach_param_is_reported_as_unresolved_not_as_missing():
+    params = [{"name": "FileName", "ndr_kind": "conformant_string"}, {"name": "FILENAME", "ndr_kind": "ulong"}]
+    reach = [{"param": "filename", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", params, reach, "self")]))
+    row = report.rows[0]
+    assert row.verdict is Verdict.NO_GADGET
+    assert row.reasons == (
+        "path-bearing parameter(s) present, but none reaches a UNC-capable sink",
+        "forward-reach edge param(s) 'filename' did not resolve to a unique parameter; "
+        "their edges are treated as not path-bearing",
+    )
+
+
+def test_unmatched_reach_param_is_named_in_the_reasons():
+    reach = [{"param": "arg2", "sink": "CreateFileW"}, {"param": "arg2", "sink": "CopyFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", FILE_PARAM, reach, "self")]))
+    reasons = report.rows[0].reasons
+    assert reasons[1] == "no forward-reach edge was supplied for path parameter(s) FileName; their sinks are undecided"
+    assert reasons[2] == ("forward-reach edge param(s) 'arg2' did not resolve to a unique parameter; "
+                          "their edges are treated as not path-bearing")
+
+
+def test_repeated_path_param_name_is_listed_once_in_the_reasons():
+    params = FILE_PARAM + FILE_PARAM + [{"name": "Flags", "ndr_kind": "ulong"}]
+    reach = [{"param": "Flags", "sink": "CreateFileW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", params, reach)]))
+    assert report.rows[0].reasons[1] == ("no forward-reach edge was supplied for path parameter(s) FileName; "
+                                         "their sinks are undecided")
+
+
+def test_declared_other_sink_kind_is_not_told_to_declare_sink_kind():
+    reach = [{"param": "FileName", "sink": "InternalOpenThing", "sink_kind": "Other"},
+             {"param": "FileName", "sink": "InternalCloseThing"},
+             {"param": "FileName", "sink": "Mystery", "sink_kind": "bogus"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", FILE_PARAM, reach)]))
+    reasons = report.rows[0].reasons
+    assert reasons[1] == ("sink(s) not in the built-in table, so not treated as UNC-capable: "
+                          "InternalCloseThing, Mystery; declare sink_kind to classify them")
+    assert reasons[2] == "sink(s) with declared sink_kind other, so not treated as UNC-capable: InternalOpenThing"
+    assert len(reasons) == 3

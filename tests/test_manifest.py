@@ -170,3 +170,13 @@ def test_readme_documents_commands_and_settings():
     variables.discard("LOCALAPPDATA")
     for variable in sorted(variables):
         assert f"`{variable}`" in readme, variable
+
+
+def test_docs_describe_process_image_sinks_and_param_matching(manifest):
+    readme = " ".join(_read("README.md").split())
+    long = manifest["longdescription"]
+    for api in ("CreateProcess", "CreateProcessAsUser", "ShellExecute"):
+        assert f"`{api}`" in readme and api in long, api
+    assert "classified in the `loadlibrary` family" in readme
+    assert "case-insensitive match (with a warning)" in readme and "case-insensitively with a warning" in long
+    assert "appears more than once" in readme and "duplicate parameter name" in long

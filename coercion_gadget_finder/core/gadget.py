@@ -14,10 +14,11 @@ exploit, payload or coercion request.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-from .coerce import bounded_text, opt_int
+from .coerce import bounded_text, fold_text, opt_int
 from .errors import LimitError, ParseError
 from .model import (
     DEFAULT_LIMITS,
@@ -82,34 +83,94 @@ def _classify_params(raw_params: Sequence[Any], limits: Limits, where: str) -> T
     return tuple(params)
 
 
-def _resolve_param(param_name: str, params_by_name: Mapping[str, ParamInfo],
-                   folded: Mapping[str, Tuple[str, ...]], label: str,
-                   warnings: List[str]) -> Optional[ParamInfo]:
-    """The parameter an edge names: an exact match first, then a unique case-insensitive one.
+#: How an edge's ``param`` text resolved, when it was not an exact match.
+_CASE, _SHARED, _AMBIGUOUS, _UNMATCHED = "case", "shared", "ambiguous", "unmatched"
 
-    A name that matches no parameter, or several parameters case-insensitively,
-    adds a warning and resolves to None (the edge is then not path-bearing).
+
+def _resolve_param(param_name: str, params_by_name: Mapping[str, ParamInfo],
+                   folded: Mapping[str, Tuple[str, ...]]) -> Tuple[Optional[ParamInfo], Tuple[str, ...], str]:
+    """The parameter an edge names: an exact match first, then a case-insensitive one.
+
+    Returns ``(param, candidates, how)``: ``how`` is ``""`` for an exact match,
+    ``_CASE`` for a unique case-insensitive match, ``_SHARED`` when several
+    parameters match ignoring case and all of them are classified alike (the
+    first one is used), ``_AMBIGUOUS`` when they are classified differently and
+    ``_UNMATCHED`` when none matches; the last two resolve to None (the edge is
+    then not path-bearing). ``candidates`` are the parameter names the text matched.
     """
     if param_name in params_by_name:
-        return params_by_name[param_name]
+        return params_by_name[param_name], (param_name,), ""
     matches = folded.get(param_name.lower(), ())
     if len(matches) == 1:
-        warnings.append(f"{label}: param {_describe_value(param_name)} matched parameter "
-                        f"{_describe_value(matches[0])} ignoring case")
-        return params_by_name[matches[0]]
+        return params_by_name[matches[0]], matches, _CASE
     if matches:
-        warnings.append(f"{label}: param {_describe_value(param_name)} matches several parameters ignoring case; "
-                        "the edge is treated as not path-bearing")
-    else:
-        warnings.append(f"{label}: param {_describe_value(param_name)} names no parameter of this opnum; "
-                        "the edge is treated as not path-bearing")
-    return None
+        first = params_by_name[matches[0]]
+        if all(params_by_name[name].path_bearing == first.path_bearing for name in matches):
+            return first, matches, _SHARED
+        return None, matches, _AMBIGUOUS
+    return None, (), _UNMATCHED
+
+
+def _edge_warning(label: str, how: str, index: int, param_name: str, candidates: Tuple[str, ...]) -> str:
+    """The warning for one edge whose ``param`` was not an exact match."""
+    head = f"{label} forward_reach[{index}]: param {_describe_value(param_name)}"
+    if how == _CASE:
+        return f"{head} matched parameter {_describe_value(candidates[0])} ignoring case"
+    if how == _SHARED:
+        return (f"{head} matches several parameters ignoring case, all classified alike; "
+                f"the edge uses parameter {_describe_value(candidates[0])}")
+    if how == _AMBIGUOUS:
+        return f"{head} matches several parameters ignoring case; the edge is treated as not path-bearing"
+    return f"{head} names no parameter of this opnum; the edge is treated as not path-bearing"
+
+
+_SUMMARY = MappingProxyType({
+    _CASE: "matched a parameter only ignoring case",
+    _SHARED: "match several parameters ignoring case, all classified alike; each edge uses the first one",
+    _AMBIGUOUS: "match several parameters ignoring case; those edges are treated as not path-bearing",
+    _UNMATCHED: "name no parameter of this opnum; those edges are treated as not path-bearing",
+})
+
+
+def _mismatch_warnings(label: str, found: Mapping[str, List[Tuple[int, str, Tuple[str, ...]]]],
+                       warnings: List[str]) -> None:
+    """At most one warning per mismatch category per opnum, with the exact edge count.
+
+    A single edge keeps its detailed per-edge warning; several edges are
+    summarized with their count and the first :data:`_REASON_NAMES` distinct
+    param names, so the warning count is bounded by the opnum count.
+    """
+    for how in (_CASE, _SHARED, _AMBIGUOUS, _UNMATCHED):
+        entries = found.get(how)
+        if not entries:
+            continue
+        if len(entries) == 1:
+            index, param_name, candidates = entries[0]
+            warnings.append(_edge_warning(label, how, index, param_name, candidates))
+            continue
+        names = list(dict.fromkeys(_describe_value(param_name) for _, param_name, _ in entries))
+        warnings.append(f"{label}: {len(entries)} forward-reach params {_SUMMARY[how]}: {_name_list(names)}")
+
+
+@dataclass(frozen=True)
+class _EdgeFacts:
+    """Per-opnum facts about the edges, for the no-gadget reasons."""
+
+    covered: FrozenSet[str]
+    unresolved: Tuple[str, ...]
+    declared_kind: Tuple[bool, ...]
 
 
 def _reach_edges(raw_reach: Sequence[Any], params_by_name: Mapping[str, ParamInfo], limits: Limits,
                  where: str, label: str,
-                 warnings: List[str]) -> Tuple[Tuple[ReachInfo, ...], Tuple[str, ...]]:
-    """The classified edges and, per edge, the name of the parameter it resolved to ("" when none)."""
+                 warnings: List[str]) -> Tuple[Tuple[ReachInfo, ...], _EdgeFacts]:
+    """The classified edges and the facts the no-gadget reasons need.
+
+    ``covered`` holds every parameter name an edge resolved to or matched
+    ambiguously, ``unresolved`` the (render-safe, distinct) param texts that did
+    not resolve to a parameter, and ``declared_kind`` per edge whether it carried
+    a ``sink_kind`` naming a known family.
+    """
     if len(raw_reach) > limits.max_reaches:
         raise LimitError(f"more than {limits.max_reaches} forward-reach edges", where=where)
     folded_lists: Dict[str, List[str]] = {}
@@ -117,17 +178,26 @@ def _reach_edges(raw_reach: Sequence[Any], params_by_name: Mapping[str, ParamInf
         folded_lists.setdefault(known.lower(), []).append(known)
     folded = {key: tuple(value) for key, value in folded_lists.items()}
     edges: List[ReachInfo] = []
-    resolved: List[str] = []
+    covered: set = set()
+    unresolved: Dict[str, None] = {}
+    declared_kind: List[bool] = []
+    found: Dict[str, List[Tuple[int, str, Tuple[str, ...]]]] = {}
     for index, entry in enumerate(raw_reach):
         item = _require_mapping(entry, f"{where} forward_reach {index}")
         param_name = bounded_text(item.get("param"), limits.max_name_len, f"{where} forward_reach {index}")
         sink = bounded_text(item.get("sink"), limits.max_name_len, f"{where} forward_reach {index}")
-        kind = classify_sink(sink, item.get("sink_kind"))
+        raw_kind = item.get("sink_kind")
+        kind = classify_sink(sink, raw_kind)
+        declared_kind.append(raw_kind is not None and fold_text(raw_kind).strip().lower() == kind.value)
         strips = _as_bool(item.get("strips_remote_path"))
         reach_imp = parse_impersonation(item.get("impersonation")) if "impersonation" in item else None
-        param = _resolve_param(param_name, params_by_name, folded, f"{label} forward_reach[{index}]", warnings)
+        param, candidates, how = _resolve_param(param_name, params_by_name, folded)
+        if how:
+            found.setdefault(how, []).append((index, param_name, candidates))
+        covered.update(candidates)
+        if param is None:
+            unresolved[_describe_value(param_name)] = None
         path_bearing = param is not None and param.path_bearing
-        resolved.append(param.name if param is not None else "")
         edges.append(ReachInfo(
             param=param_name,
             sink=sink,
@@ -137,7 +207,9 @@ def _reach_edges(raw_reach: Sequence[Any], params_by_name: Mapping[str, ParamInf
             impersonation=reach_imp if reach_imp is not None else Impersonation.UNKNOWN,
             path_bearing=path_bearing,
         ))
-    return tuple(edges), tuple(resolved)
+    _mismatch_warnings(label, found, warnings)
+    return tuple(edges), _EdgeFacts(covered=frozenset(covered), unresolved=tuple(unresolved),
+                                    declared_kind=tuple(declared_kind))
 
 
 #: Names listed in one reason before the rest is summarized as "and N more".
@@ -168,23 +240,27 @@ def _describe_value(value: Any) -> str:
     return type(value).__name__
 
 
-def _undecided_reasons(path_params: Sequence[str], edges: Sequence[ReachInfo],
-                       resolved: Sequence[str]) -> List[str]:
+def _undecided_reasons(path_params: Sequence[str], edges: Sequence[ReachInfo], facts: _EdgeFacts) -> List[str]:
     """Extra reasons for a no-gadget row whose negative rests on missing input, not on a confirmed sink."""
     reasons: List[str] = []
-    covered = set(resolved)
-    unreached = [name for name in path_params if name not in covered]
+    unreached = list(dict.fromkeys(name for name in path_params if name not in facts.covered))
     if unreached:
         reasons.append(f"no forward-reach edge was supplied for path parameter(s) {_name_list(unreached)}; "
                        "their sinks are undecided")
-    unknown_sinks: List[str] = []
-    for edge in edges:
-        sink = edge.sink or "(unnamed sink)"
-        if edge.path_bearing and edge.sink_kind is SinkKind.OTHER and sink not in unknown_sinks:
-            unknown_sinks.append(sink)
+    if facts.unresolved:
+        reasons.append(f"forward-reach edge param(s) {_name_list(facts.unresolved)} did not resolve to a unique "
+                       "parameter; their edges are treated as not path-bearing")
+    unknown_sinks: Dict[str, None] = {}
+    declared_other: Dict[str, None] = {}
+    for edge, declared in zip(edges, facts.declared_kind):
+        if edge.path_bearing and edge.sink_kind is SinkKind.OTHER:
+            (declared_other if declared else unknown_sinks)[edge.sink or "(unnamed sink)"] = None
     if unknown_sinks:
-        reasons.append(f"sink(s) not in the built-in table, so not treated as UNC-capable: {_name_list(unknown_sinks)}; "
-                       "declare sink_kind to classify them")
+        reasons.append("sink(s) not in the built-in table, so not treated as UNC-capable: "
+                       f"{_name_list(list(unknown_sinks))}; declare sink_kind to classify them")
+    if declared_other:
+        reasons.append(f"sink(s) with declared sink_kind other, so not treated as UNC-capable: "
+                       f"{_name_list(list(declared_other))}")
     return reasons
 
 
@@ -217,7 +293,7 @@ def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
     if "impersonation_at_sink" in entry:
         row_default = parse_impersonation(entry.get("impersonation_at_sink"))
 
-    edges, resolved = _reach_edges(_sequence(entry.get("forward_reach"), f"{where} forward_reach"),
+    edges, facts = _reach_edges(_sequence(entry.get("forward_reach"), f"{where} forward_reach"),
                                    params_by_name, limits, where, f"opnums[{index}]", warnings)
 
     coercion: List[ReachInfo] = []
@@ -261,7 +337,7 @@ def _analyze_opnum(entry: Mapping[str, Any], index: int, limits: Limits,
         verdict = Verdict.NO_GADGET
         if path_params:
             reasons.append("path-bearing parameter(s) present, but none reaches a UNC-capable sink")
-            reasons.extend(_undecided_reasons(path_params, edges, resolved))
+            reasons.extend(_undecided_reasons(path_params, edges, facts))
         else:
             reasons.append("no path-bearing parameter")
         row_imp = Impersonation.UNKNOWN
