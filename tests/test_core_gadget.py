@@ -318,6 +318,16 @@ def test_ambiguous_reach_param_with_alike_candidates_is_path_bearing():
     assert "uses parameter 'FileName'" in warning
 
 
+def test_summarized_alike_reach_params_name_the_parameter_each_edge_uses():
+    params = [{"name": "Mode", "ndr_kind": "ulong"}, {"name": "MODE", "ndr_kind": "ulong"}]
+    reach = [{"param": "mode", "sink": "RegOpenKeyExW"} for _ in range(7)]
+    reach += [{"param": "MoDe", "sink": "RegOpenKeyExW"}]
+    report = analyze_interface(_iface([_opnum(0, "Op", params, reach)]))
+    (warning,) = report.warnings
+    assert warning == ("opnums[0]: 8 forward-reach params match several parameters ignoring case, all classified "
+                       "alike; each edge uses the first one: 'mode' -> 'Mode', 'MoDe' -> 'Mode'")
+
+
 def test_ambiguous_reach_param_is_reported_as_unresolved_not_as_missing():
     params = [{"name": "FileName", "ndr_kind": "conformant_string"}, {"name": "FILENAME", "ndr_kind": "ulong"}]
     reach = [{"param": "filename", "sink": "CreateFileW"}]

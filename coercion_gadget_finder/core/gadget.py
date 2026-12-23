@@ -148,7 +148,12 @@ def _mismatch_warnings(label: str, found: Mapping[str, List[Tuple[int, str, Tupl
             index, param_name, candidates = entries[0]
             warnings.append(_edge_warning(label, how, index, param_name, candidates))
             continue
-        names = list(dict.fromkeys(_describe_value(param_name) for _, param_name, _ in entries))
+        if how == _SHARED:
+            # Several parameters matched: name the one each edge was resolved to.
+            names = list(dict.fromkeys(f"{_describe_value(param_name)} -> {_describe_value(candidates[0])}"
+                                       for _, param_name, candidates in entries))
+        else:
+            names = list(dict.fromkeys(_describe_value(param_name) for _, param_name, _ in entries))
         warnings.append(f"{label}: {len(entries)} forward-reach params {_SUMMARY[how]}: {_name_list(names)}")
 
 
