@@ -1,6 +1,6 @@
 """Tests for the centralized scalar coercion (bounds against the int-to-str limit).
 
-These lock in the fix for the audit findings: a caller-supplied scalar that is
+These lock in the bound: a caller-supplied scalar that is
 an arbitrarily large integer (which bypasses ``json``'s own literal guard on the
 orchestrator dict path) must never crash ``str()`` with a ``ValueError``. A
 structural field rejects it with ``ParseError``; a total folder folds it to the
@@ -86,7 +86,7 @@ def test_opt_int_respects_custom_bound():
         opt_int(10 ** 20, max_len=6)
 
 
-# --- the bound also honors the interpreter's own int-to-str digit limit ---------------------------------------
+# The bound also honors the interpreter's own int-to-str digit limit.
 
 _HAS_DIGIT_LIMIT = hasattr(__import__("sys"), "set_int_max_str_digits")
 

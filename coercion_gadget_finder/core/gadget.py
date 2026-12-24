@@ -1,15 +1,13 @@
 """Compose parameters, forward-reach and impersonation state into a coercion-gadget verdict.
 
-This is the higher-order analysis the plugin adds over generic dataflow facts
-the caller supplies in the documented input schema: for every opnum it correlates the
-path-bearing parameters (:mod:`.params`), the sinks they reach
-(:mod:`.reach`) and the impersonation state at each sink (:mod:`.state`), and
-emits one named coercion-gadget row (:class:`.model.OpnumRow`). The composition,
-and the forced-authentication / confused-deputy verdict it produces, is the
-research artifact; the three inputs are facts the caller supplies.
+For every opnum, correlate the path-bearing parameters (:mod:`.params`), the
+sinks they reach (:mod:`.reach`) and the impersonation state at each sink
+(:mod:`.state`), and emit one named coercion-gadget row (:class:`.model.OpnumRow`)
+with its forced-authentication / confused-deputy verdict. The three inputs are
+facts the caller supplies in the documented input schema.
 
-The analysis is detection only: it names vulnerable surfaces and emits no
-exploit, payload or coercion request.
+The analysis is detection only: it labels the opnums whose supplied facts match
+the coercion shape and emits no exploit, payload or coercion request.
 """
 
 from __future__ import annotations

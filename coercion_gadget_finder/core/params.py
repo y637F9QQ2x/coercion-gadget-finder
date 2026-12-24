@@ -107,8 +107,8 @@ def classify_param(name: object, ndr_kind: object, max_name_len: int = 4096) -> 
     # (a counted handle or a plain scalar such as a ULONG id).  An unrecognized
     # NDR descriptor does not veto a path name: the name is the stronger signal.
     path_bearing = path_name and not is_handle_ndr and not is_scalar_ndr
-    # Belt and braces: a clearly string NDR descriptor keeps a path-ish name path-bearing
-    # even if some future scalar token sneaks into the scalar set.
+    # A string NDR descriptor keeps a path name path-bearing even if the same
+    # token is ever added to the scalar set as well.
     if is_string_ndr and path_name:
         path_bearing = True
     return ParamInfo(name=text, ndr_kind=kind, category=category, path_bearing=path_bearing,

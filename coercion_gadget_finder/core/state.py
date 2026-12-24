@@ -5,9 +5,9 @@ PrinterBug, MS-DFSNM DFSCoerce) reaches its filesystem/UNC sink while the server
 thread runs as *itself* (the machine or service account) rather than
 impersonating the low-privileged caller: the server, as a confused deputy, then
 authenticates to the attacker-chosen host. This module folds the caller-supplied
-impersonation state (``RevertToSelf`` vs ``RpcImpersonateClient`` and friends)
-into the three cases the verdict needs, and resolves a per-reach override against
-the per-opnum default.
+impersonation state (``RevertToSelf``, ``RpcImpersonateClient`` and the other
+tokens listed in :func:`parse_impersonation`) into the three cases the verdict
+needs, and resolves a per-reach override against the per-opnum default.
 """
 
 from __future__ import annotations

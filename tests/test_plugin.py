@@ -121,7 +121,7 @@ def test_title_for_handles_missing_file():
     assert plugin._title_for(binaryninja.BinaryView("a/b/c.bin")) == "Coercion Gadget Finder: c.bin"
 
 
-# --- background task, cancellation, truncation visibility, unreadable metadata ---------------------------------
+# Background task, cancellation, truncation visibility, unreadable metadata.
 
 import functools  # noqa: E402
 

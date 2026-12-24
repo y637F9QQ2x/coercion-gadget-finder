@@ -46,8 +46,7 @@ def _decimal_digit_upper_bound(value: int) -> int:
     Each decimal digit carries at least three bits (``2 ** 3 == 8 < 10``), so
     ``bit_length // 3 + 1`` can never understate the decimal-digit count. This
     lets a caller reject an oversized integer before any ``str()`` is attempted,
-    which is the whole point: ``str()`` on an int past CPython's digit limit
-    raises ``ValueError``.
+    because ``str()`` on an int past CPython's digit limit raises ``ValueError``.
     """
     return value.bit_length() // 3 + 1
 
@@ -70,11 +69,11 @@ def _int_within(value: int, max_len: int) -> bool:
 def bounded_text(value: Any, max_len: int, where: Optional[str] = None) -> str:
     """Coerce a JSON scalar to text, rejecting oversize input with ``ParseError``.
 
-    ``None`` and container values fold to ``""`` (the field is treated as
-    absent, matching how the core has always handled a missing field). An
-    integer too large to render within ``max_len`` digits, or a string longer
-    than ``max_len`` characters, raises :class:`.errors.ParseError` rather than
-    being silently truncated or crashing inside ``str()``.
+    ``None`` and container values fold to ``""``: the field is treated as
+    absent. An integer too large to render within ``max_len`` digits, or a
+    string longer than ``max_len`` characters, raises
+    :class:`.errors.ParseError` rather than being silently truncated or crashing
+    inside ``str()``.
     """
     if value is None:
         return ""

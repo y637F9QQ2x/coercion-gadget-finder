@@ -144,7 +144,7 @@ class OpnumRow:
 
     @property
     def is_gadget(self) -> bool:
-        """Whether this opnum is a coercion gadget worth a human look."""
+        """Whether the verdict is coercion-gadget, likely-gadget or caller-context."""
         return self.verdict in (Verdict.COERCION_GADGET, Verdict.LIKELY_GADGET, Verdict.CALLER_CONTEXT)
 
 
