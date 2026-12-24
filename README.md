@@ -6,8 +6,9 @@ local-IPC interface it correlates three facts you supply from your own Binary
 Ninja analysis, and emits one named coercion-gadget row:
 
 1. the parameters that can carry an attacker-controlled path, classified from
-   their name (`*Path`, `*File`, `*Share`, `*UNC`, `*Location`, `*Store`) and
-   their NDR descriptor;
+   their name (a case-insensitive match on `unc`, `share`, `location`, `store`,
+   `path`, `file`, `folder`, `directory` or the word `dir`) and their NDR
+   descriptor;
 2. the forward-reach from each such parameter to a filesystem, UNC,
    certificate-store, `LoadLibrary` or registry sink; and
 3. the impersonation state in effect at the sink (reverted to self, or
@@ -15,12 +16,13 @@ Ninja analysis, and emits one named coercion-gadget row:
 
 When a path-bearing parameter reaches a UNC-capable sink while the server runs
 reverted to self, the server is a confused deputy that will authenticate to an
-attacker-chosen host: the PetitPotam / PrinterBug / DFSCoerce shape. The plugin
+attacker-chosen host: the PetitPotam, PrinterBug and DFSCoerce shape. The plugin
 reports that verdict for every opnum present in the supplied interface data.
 
-The analysis is detection only. It identifies vulnerable surfaces and emits no
-exploit, payload or coercion request. It parses no bytes: it consumes the
-analysis data the caller supplies, so it runs offline on any platform.
+The analysis is detection only: it labels the opnums whose supplied facts match
+the coercion shape and emits no exploit, payload or coercion request. It reads
+the analysis data the caller supplies, never the binary's bytes, so it runs
+offline on every platform Binary Ninja supports (Windows, Linux and macOS).
 
 ## Installation
 
@@ -61,6 +63,11 @@ the sink family is inferred from the sink name when `sink_kind` is absent, the
 remote prefix is assumed to survive when `strips_remote_path` is absent, and a
 reach inherits the opnum's `impersonation_at_sink` (or the interface default)
 when it carries no `impersonation` of its own.
+
+A parameter is path-bearing when its name matches one of the words listed above
+and its `ndr_kind` is not a handle or scalar descriptor. A name that contains
+`handle`, `hkey` or `hfile`, and none of `unc`, `share`, `location` or `store`,
+is classified as a system handle.
 
 A forward-reach `param` is matched to a parameter name exactly first, then by a
 case-insensitive match (with a warning). A name that matches no parameter, or
@@ -110,11 +117,15 @@ Settings live under `Settings > Coercion Gadget Finder`:
 
 - The quality of a row depends on the accuracy of the supplied analysis: the
   opnum-to-handler mapping, the NDR descriptors, the forward-reach and the
-  impersonation state are all taken as given. The plugin composes those facts,
-  it does not recover them from the binary.
-- Impersonation state and the "strips remote path?" flag are the hard inputs to
-  get right; when they are absent the plugin reports `likely-gadget` or
-  `unresolved` rather than guessing.
+  impersonation state are all taken as given.
+- A path that reaches a UNC-capable sink whose impersonation state is unknown
+  (neither the edge's `impersonation` nor an `impersonation_at_sink` on the opnum
+  or the interface says self or client) is reported as `likely-gadget`, or as
+  `coercion-gadget` when `coercion_gadget_finder.treatUnknownImpersonationAsSelf`
+  is on. An opnum with path-bearing parameters and an empty or missing
+  `forward_reach` is reported as `unresolved`. An edge to a sink that strips
+  the remote prefix is reported as `path-stripped` only when it carries
+  `"strips_remote_path": true`.
 - The sink table covers the common filesystem, UNC, certificate-store,
   `LoadLibrary` and registry APIs; process-image APIs (`CreateProcess`,
   `CreateProcessAsUser`, `ShellExecute`) are classified in the `loadlibrary`
@@ -154,7 +165,8 @@ any of them.
 
 ## Development
 
-Run the tests the way CI does, under CPython 3.10 to 3.13:
+Run the tests as `.github/workflows/ci.yml` defines them, under CPython 3.10 to
+3.13:
 
 ```
 python -m pip install pytest "coverage[toml]"
