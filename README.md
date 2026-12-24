@@ -64,10 +64,11 @@ remote prefix is assumed to survive when `strips_remote_path` is absent, and a
 reach inherits the opnum's `impersonation_at_sink` (or the interface default)
 when it carries no `impersonation` of its own.
 
-A parameter is path-bearing when its name matches one of the words listed above
-and its `ndr_kind` is not a handle or scalar descriptor. A name that contains
-`handle`, `hkey` or `hfile`, and none of `unc`, `share`, `location` or `store`,
-is classified as a system handle.
+A parameter is path-bearing when its name matches one of the words listed above,
+is not a handle name (see below), and its `ndr_kind` is not a handle or scalar
+descriptor. A name that contains `handle`, `hkey` or `hfile`, and none of `unc`,
+`share`, `location` or `store`, is classified as a system handle, as is any
+parameter whose `ndr_kind` is a handle descriptor.
 
 A forward-reach `param` is matched to a parameter name exactly first, then by a
 case-insensitive match (with a warning). A name that matches no parameter, or
@@ -119,13 +120,13 @@ Settings live under `Settings > Coercion Gadget Finder`:
   opnum-to-handler mapping, the NDR descriptors, the forward-reach and the
   impersonation state are all taken as given.
 - A path that reaches a UNC-capable sink whose impersonation state is unknown
-  (neither the edge's `impersonation` nor an `impersonation_at_sink` on the opnum
-  or the interface says self or client) is reported as `likely-gadget`, or as
-  `coercion-gadget` when `coercion_gadget_finder.treatUnknownImpersonationAsSelf`
+  (neither the edge's `impersonation` nor the opnum's `impersonation_at_sink`, or
+  the interface's when the opnum has none, says self or client) is reported as
+  `likely-gadget`, or as `coercion-gadget` when `coercion_gadget_finder.treatUnknownImpersonationAsSelf`
   is on. An opnum with path-bearing parameters and an empty or missing
-  `forward_reach` is reported as `unresolved`. An edge to a sink that strips
-  the remote prefix is reported as `path-stripped` only when it carries
-  `"strips_remote_path": true`.
+  `forward_reach` is reported as `unresolved`. An opnum is reported as
+  `path-stripped` only when every path-bearing edge that reaches a UNC-capable
+  sink carries a true `strips_remote_path`.
 - The sink table covers the common filesystem, UNC, certificate-store,
   `LoadLibrary` and registry APIs; process-image APIs (`CreateProcess`,
   `CreateProcessAsUser`, `ShellExecute`) are classified in the `loadlibrary`
